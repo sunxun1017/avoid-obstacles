@@ -18,7 +18,10 @@ class IsaacLabVelocityHistory:
         frames = self.frames.roll(-1, dims=1)
         frames[:, -1] = sample
         self.frames = torch.where(reset[:, None, None], sample[:, None], frames)
-        return torch.cat([term.flatten(1) for term in self.frames.split(self.widths, dim=-1)], dim=-1)
+        return torch.cat(
+            [term.flatten(1) for term in self.frames.split(self.widths, dim=-1)],
+            dim=-1,
+        )
 
 
 def native_joint_values(values, indexes):
@@ -30,12 +33,14 @@ def native_joint_values(values, indexes):
 class IsaacLabG1Stand:
     """Expose official Isaac Lab position targets and gains to the handoff actor."""
 
-    def __init__(self, env, parameters, session, seed, joint_angle_noise_ratio=1/3):
+    def __init__(
+        self, env, parameters, session, seed, joint_angle_noise_ratio=1 / 3
+    ):
         self.native = env.unwrapped
         self.robot = self.native.scene["robot"]
         control = self.control = self.native.cat_controller
         names = [self.robot.joint_names[int(i)] for i in control.indices.tolist()]
-        if names != list(CAT_JOINT_NAMES) or parameters["step_dt"] != .02:
+        if names != list(CAT_JOINT_NAMES) or parameters["step_dt"] != 0.02:
             raise ValueError("Expected the published G1 29-joint layout at 50 Hz.")
         self.session = session
         self.input_name = session.get_inputs()[0].name
@@ -47,12 +52,22 @@ class IsaacLabG1Stand:
             raise ValueError("Expected a complete Unitree motor permutation.")
         self.indexes = torch.tensor(ids, device=env.device)
         observations = parameters["observations"]
-        terms = ("base_ang_vel", "projected_gravity", "velocity_commands", "joint_pos_rel", "joint_vel_rel", "last_action")
+        terms = (
+            "base_ang_vel",
+            "projected_gravity",
+            "velocity_commands",
+            "joint_pos_rel",
+            "joint_vel_rel",
+            "last_action",
+        )
         if tuple(observations) != terms or any(
-            term["clip"] is not None or term["history_length"] != 5 for term in observations.values()
+            term["clip"] is not None or term["history_length"] != 5
+            for term in observations.values()
         ):
             raise ValueError("Unexpected Unitree observation history contract.")
-        self.observation_scale = as_tensor([v for term in observations.values() for v in term["scale"]])
+        self.observation_scale = as_tensor(
+            [v for term in observations.values() for v in term["scale"]]
+        )
         action = parameters["actions"]["JointPositionAction"]
         if action["clip"] is not None or action["joint_ids"] is not None:
             raise ValueError("Expected the published all-joint position action.")
@@ -73,24 +88,56 @@ class IsaacLabG1Stand:
         self.unobserved = [j for j in range(29) if j not in self.observed]
 
     def predict(self, observations):
+        return self._predict(observations, self.zero_features[:, :3])
+
+    def predict_velocity(self, commands: torch.Tensor) -> torch.Tensor:
+        """Use body-frame velocity commands in nominal simulation."""
+        if (
+            commands.shape != (len(self.last_action), 3)
+            or not torch.isfinite(commands).all()
+        ):
+            raise ValueError("Expected finite Unitree velocity commands [B, 3].")
+        return self._predict(None, commands)
+
+    def _predict(self, observations, commands):
         reset = self.native.episode_length_buf == 0
         self.last_action[reset] = 0
         data = self.robot.data
         ids = self.control.indices
         q = data.joint_pos[:, ids] - self.default
         v = data.joint_vel[:, ids]
-        noise = observations["actor"][:, :52] - observations["critic"][:, :52]
-        gyro = data.root_link_ang_vel_b + noise[:, :3]
-        gravity = data.projected_gravity_b + noise[:, 3:6]
-        q[:, self.observed] += self.joint_angle_noise_ratio * noise[:, 6:29]
-        v[:, self.observed] += noise[:, 29:52]
-        extra = torch.rand((len(q), 2, len(self.unobserved)), device=q.device, generator=self.rng) * 2 - 1
-        q[:, self.unobserved] += .03 * self.joint_angle_noise_ratio * extra[:, 0]
-        v[:, self.unobserved] += 1.5 * extra[:, 1]
+        gyro, gravity = data.root_link_ang_vel_b, data.projected_gravity_b
+        if observations is not None:
+            noise = observations["actor"][:, :52] - observations["critic"][:, :52]
+            gyro = gyro + noise[:, :3]
+            gravity = gravity + noise[:, 3:6]
+            q[:, self.observed] += self.joint_angle_noise_ratio * noise[:, 6:29]
+            v = v.clone()
+            v[:, self.observed] += noise[:, 29:52]
+            extra = (
+                torch.rand(
+                    (len(q), 2, len(self.unobserved)),
+                    device=q.device,
+                    generator=self.rng,
+                )
+                * 2
+                - 1
+            )
+            q[:, self.unobserved] += (
+                0.03 * self.joint_angle_noise_ratio * extra[:, 0]
+            )
+            v[:, self.unobserved] += 1.5 * extra[:, 1]
         x = self.indexes
-        frame = torch.cat((gyro, gravity, self.zero_features[:, :3], q[:, x], v[:, x], self.last_action[:, x]), dim=1)
-        inputs = self.history.push(frame * self.observation_scale, reset).cpu().numpy()
-        action = torch.from_numpy(self.session.run(None, {self.input_name: inputs})[0]).to(q.device)
+        frame = torch.cat(
+            (gyro, gravity, commands, q[:, x], v[:, x], self.last_action[:, x]),
+            dim=1,
+        )
+        inputs = (
+            self.history.push(frame * self.observation_scale, reset).cpu().numpy()
+        )
+        action = torch.from_numpy(
+            self.session.run(None, {self.input_name: inputs})[0]
+        ).to(q.device)
         if not torch.isfinite(action).all():
             raise ValueError("Non-finite Unitree action.")
         action = native_joint_values(action, x)

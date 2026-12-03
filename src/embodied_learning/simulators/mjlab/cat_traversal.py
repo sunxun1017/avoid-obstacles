@@ -424,7 +424,15 @@ def make_cat_env(
     training_rfi_multiplier=None,
     training_disturbance_profile=None,
     joint_config=None,
+    training_speed=False,
 ):
+    if training_speed and (
+        task_profile != "cat_source_v1"
+        or execution_profile != "source_train"
+        or joint_config is not None
+        or online_sensor is not None
+    ):
+        raise ValueError("Training speed variation requires the offline CAT source task.")
     unitree_bridge = training_disturbance_profile == UNITREE_G1_BRIDGE
     if training_disturbance_profile is not None and (
         not unitree_bridge
@@ -485,6 +493,12 @@ def make_cat_env(
         unitree_bridge=unitree_bridge,
         **state_extra,
     )
+    if training_speed:
+        from embodied_learning.tasks.cat_training_speed import CatTrainingSpeed
+
+        state.training_speed = CatTrainingSpeed(
+            num_envs, device, seed=seed, dt=state.gait.dt
+        )
     cfg = build_cat_cfg(  # 生成环境配置对象，并存入cfg中
         num_envs=num_envs,
         seed=seed,

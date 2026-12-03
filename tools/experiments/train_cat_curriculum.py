@@ -32,6 +32,7 @@ from embodied_learning.tasks.cat_foot_guidance import (
     prepare_foot_cache,
     sha256,
 )
+from embodied_learning.tasks.cat_training_speed import CatTrainingSpeed
 from embodied_learning.tasks.cat_traversal import UNITREE_G1_BRIDGE
 from embodied_learning.tasks.field_assets import load_field_cache, prepare_fields
 
@@ -286,7 +287,7 @@ def scene_selection(protocol, *, training):
 def make_env(
     root, level, *, num_envs, seed, execution_profile="source_train",
     phase_pushes=None, training_rfi_multiplier=None, training_disturbance_profile=None,
-    training=False,
+    training=False, training_speed=False, device="cuda:0",
 ):
     from embodied_learning.simulators.mjlab.cat_traversal import make_cat_env
 
@@ -307,7 +308,7 @@ def make_env(
     base = load_field_cache(
         Path(assets["fields"]) / "manifest.json",
         manifest,
-        device="cuda:0",
+        device=device,
         source_profile=settings["source_profile"],
     )
     base = replace(
@@ -339,13 +340,14 @@ def make_env(
         scene_ids=scene_selection(protocol, training=training),
         obstacle_phase_push=protocol.get("training_obstacle_push") if training else None,
         num_envs=num_envs,
-        device="cuda:0",
+        device=device,
         seed=seed,
         options=settings["task"],
         execution_profile=execution_profile,
         rfi_amplitude_multiplier=protocol.get("rfi_amplitude_multiplier", 1.0),
         training_rfi_multiplier=training_rfi_multiplier,
         training_disturbance_profile=training_disturbance_profile,
+        training_speed=training_speed,
     )
     env.schema["foot_guidance_experiment"] = bank.experiment_schema
     slip_mode = protocol.get("standing_slip_mode", "phase_mask_v1")
@@ -376,6 +378,8 @@ def make_env(
         protocol_sha256=sha256(root / "protocol.json"),
         robot_fingerprint=robot_fingerprint(env.unwrapped.sim.mj_model),
     )
+    if training_speed:
+        env.curriculum_metadata["training_speed"] = CatTrainingSpeed.version
     if "expert_bootstrap" in protocol:
         env.curriculum_metadata["expert_bootstrap"] = protocol["expert_bootstrap"]
     if "reward_weight_warmstart" in protocol:
@@ -464,7 +468,8 @@ def training_rfi_multiplier(protocol, completed, updates):
 
 
 def train(
-    root, level, updates, output, resume=None, *, warmstart_actor=None, smoke=False
+    root, level, updates, output, resume=None, *, warmstart_actor=None, smoke=False,
+    training_speed=False,
 ):
     from embodied_learning.algorithms.ppo import train_specialist
     from embodied_learning.policies.field_policy import load_teacher
@@ -483,6 +488,12 @@ def train(
             raise ValueError(
                 "Resume must stay in the same stage; "
                 "use --warmstart-actor to change stage."
+            )
+        expected_speed = CatTrainingSpeed.version if training_speed else None
+        if parent["curriculum"].get("training_speed") != expected_speed:
+            raise ValueError(
+                "Resume must keep the same --randomize-speed setting. "
+                "Use --warmstart-actor to start a new comparison."
             )
         completed = parent["completed_iterations"]
     rfi_multiplier = training_rfi_multiplier(protocol, completed, updates)
@@ -506,6 +517,7 @@ def train(
         training_rfi_multiplier=rfi_multiplier,
         training_disturbance_profile=disturbance,
         training=True,
+        training_speed=training_speed,
     )
     cfg = config(protocol, updates)
     expected = contract(env, cfg)
@@ -780,6 +792,10 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--warmstart-actor", type=Path)
     parser.add_argument(
+        "--randomize-speed", action="store_true",
+        help="Vary the planar speed request in training with a 0.20 m/s² slew limit.",
+    )
+    parser.add_argument(
         "--recipe",
         default="foundation_v1",
         choices=("foundation_v1", "standing_recovery_v1", "feetgf_progress_stage1_v1", EXPERT_PROFILE, ROBUST_EXPERT_PROFILE),
@@ -808,6 +824,8 @@ def main():
         parser.error("Training protocol options apply only to initialization")
     if args.terminal_gate and args.command != "evaluate":
         parser.error("--terminal-gate applies only to evaluation")
+    if args.randomize_speed and args.command != "train":
+        parser.error("--randomize-speed applies only to training")
     root = args.root.resolve()
     if args.command in ("train", "evaluate"):
         protocol = json.loads((root / "protocol.json").read_text())
@@ -843,6 +861,7 @@ def main():
             args.resume,
             warmstart_actor=args.warmstart_actor,
             smoke=args.smoke,
+            training_speed=args.randomize_speed,
         )
     else:
         evaluate(

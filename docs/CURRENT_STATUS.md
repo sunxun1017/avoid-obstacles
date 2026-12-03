@@ -1,0 +1,107 @@
+# Embodied Learning 当前主线状态
+
+> 本文件是本项目可变状态、当前主线计划与最近实验结论的唯一权威入口。所有跨会话的路线调整和正式实验结论（含负结果与停止原因）均应回写到本文件。
+
+## 1. 当前主线计划与核心路线
+
+- **当前收敛路线图**：[G1 室内通行与动态避障：收敛路线图（Route A）](superpowers/plans/2026-12-03-g1-revised-roadmap.md)
+- **细则参考**：[G1 室内通行：专家策略、技能衔接与学生蒸馏](superpowers/plans/2026-11-20-g1-indoor-navigation-and-standing.md) · [G1 上层导航规划器方案](superpowers/plans/2026-11-20-g1-high-level-navigation-planner.md)
+- **分支声明**：当前所在 Git 分支 `cat-static-dynamic-v1`（旧的移动小球联合专家方案）仅供历史查阅，**不以分支名判定当前路线**，一切以本文件及上述 2026-12-03 收敛路线图为准。
+
+**核心推进原则**：
+1. **Route A 最终交付形态**：在线感知 + 稀疏图上层规划 + 2–3 个已验收低层专家（Unitree Velocity v0 行走/制动/站立 + CAT 通行专家）+ 显式安全交接；取消异构多专家混蒸，同构蒸馏留作 Phase 2 可选扩展。
+2. 冻结原 CAT（检查点 `b714ebd2…`）作为通行能力与配对实验基线对照；普通行走、减速与终点零速站立优先复用 **Unitree RL Lab G1-29DoF Velocity v0** 官方策略（站立全程关闭外部推扰与合成随机化）。
+3. 静态场景收窄为 4 类核心场景族（连续地栏、物理可达低顶、多路径取舍、走廊动态避障）；P2a 补训禁用 `actor_only` 冷启动 Critic 与 40 步短 rollout。
+4. 先逐项验收专家能力与真实连续交接，每轮分支前写明假设、配对基线与预算；若干预生效而任务指标无改善，按预算止损归档并切换备选方案。
+
+## 2. 里程碑进度总览（截至 2026-12-03）
+
+| 阶段 | 状态 | 已验证结果与关键缺口 |
+| --- | --- | --- |
+| **P0 基线冻结** | 基本完成 | 已锁定冻结 CAT（`b714ebd2…`）与 Unitree Velocity v0；1.50 m 混合布局 32 局配对基线已跑完（中路跨栏 `0/32`、左路低顶 `0/32`、右路绕行 `26/32`，见 [summary.json](../runs/g1-cat-paired-routes-20261120/seed-20261120-n32/summary.json)）。 |
+| **P1 稳态站立** | 已有主基线 | 64 局无扰动配对站立：Unitree **60/64** vs CAT **8/11**（见 [results.json](../runs/g1-official-stand-paired-20261118/results.json)），已选定 Unitree 零速站立；待补新初态快照无扰动复测。 |
+| **P2 / P2a 静态场景库与专家能力** | **当前卡点** | 2026-11-25 两轮补训与左路速度扫描均未超过冻结 CAT（详见第 3 节）；十类完整静态场景库尚未全面铺开。 |
+| **P2b 专家交接** | 挂起 | 优先排查并解决单项跨栏/低顶执行问题后，再启动连续入口出口交接测试。 |
+| **P3 静态上层选路** | 最小原型跑通 | [cat_high_level_planner.py](../src/embodied_learning/tasks/cat_high_level_planner.py) 在 1.50 m 混合布局 CPU MJLab 跑完 4 局对照：开规划 **3/4** 到达（1 超时，4/4 选右绕），直给 CAT **0/4**（4 碰撞，见 [static-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/static-cpu-n4.json)、[direct-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/direct-cpu-n4.json)）。目前仍使用预制路线，未接地图自动候选生成。 |
+| **P4 静态在线闭环** | 未开始 | 静态在线建图、多子目标异步场切换空窗与死胡同换路尚未闭环集成。 |
+| **P4a 走廊动态避障** | **v2 8 种子复测完成（核心工程缺陷已修复）** | 已完成两轮 `zjut` RTX 4090 配对实验：v1（12 种子，见 [v1 summary.json](../runs/g1-p4a-unitree-corridor-20261203/summary.json)）锁定 `ramp` 制动；v2（8 种子 × 5 场景，含新增 `crossing_conflict`，见 [v2 summary.json](../runs/g1-p4a-unitree-corridor-20261203-v2/summary.json)）修复擦外墙、`STOP/UNAVAILABLE` 吸收态及未标定 `travel_m=0.84` 误拒后，**`bypass` 达成 `8/8` 无碰撞到达（v1 擦墙归零）**、`crossing_near` 与 `crossing_late` 中 `predicted` 均达成 **`8/8` 到达、0 碰撞**（`instant` 分别出现 `2/8` 和 `1/8` 选错侧碰撞），`blocked` **`8/8` 安全停稳**，新增 `crossing_conflict` 上 `direct` `8/8` 碰撞、`predicted` `7/8` 安全绕行（1 局因初测 3 帧速度低估锁定 `left`）、`instant` `8/8` 停等后恢复到达（详见第 4 节）。 |
+| **P4b 终点切换 / Phase 2 扩展** | 未开始 | 取消异构多专家混蒸；同构蒸馏留作 Phase 2 可选扩展。 |
+
+## 3. 2026-11-25 关键实验归档（含负结果与止损记录）
+
+1. **左路低顶速度扫描止损**：在 1.50 m 混合布局左路保留向下提示并施加仿真制动后，实测前向速度 `0.178 m/s`（[medium-analysis.json](../runs/g1-cat-left-medium-slowdown-20261125/medium-analysis.json)）与 `0.061 m/s` 均只有 `0/32` 同时满足入顶前持续低姿并无碰撞通过入口。已停止继续做左路速度档位扫描。
+2. **第一轮联合 vs 拆分补训（245,760 步）**：开发集配对评测显示 `joint`（bars `[1, 6]`、roof `[0, 0]`）与 `split`（bars `[1, 13]`、roof `[0, 0]`）均未超过冻结 CAT（bars `[2, 14]`、roof `[0, 0]`），继续保留冻结 CAT（[report.json](../runs/g1-cat-bars-roof-experts-20261125/report.json)）。
+3. **第二轮基于接触回放的单技能拆分重训（每技能 655,360 步，Actor-only warm start）**：
+   - **失败根因定位**（[diagnosis.json](../runs/g1-cat-contact-retrain-20261125/diagnosis.json)）：
+     - 跨栏（`dev_bars_1` + `test_bars_1`）：35 局记为“过第二栏未过第三栏”中，15 局实际在第二栏已发生首碰（足部参考点过线但整脚未清栏），其余 20 局首碰第三道 12 cm 栏中有 19 局发生在摆脚下落阶段。
+     - 低顶（上轮两个留出布局 `test_roof_0` + `test_roof_1` 共 64 局）：仅 9 局将整个头部安全送入入口，这 9 局中后续 5 局碰侧墙、3 局跌倒、1 局碰顶。
+   - **8 个全新留出布局（各 32 局，共 128 局/技能）评测结果**（[design.json](../runs/g1-cat-contact-retrain-20261125/design.json)、[fresh-summary.json](../runs/g1-cat-contact-retrain-20261125/fresh-summary.json)、[checks.json](../runs/g1-cat-contact-retrain-20261125/checks.json)）：
+     - 跨栏安全到达：新专家 **13/128**（三栏 `9/64`、四栏 `4/64`） vs 冻结 CAT **45/128**（三栏 `31/64`、四栏 `14/64`）；四栏双脚完整清过第三栏从 `17/64` 降至 `7/64`。
+     - 低顶安全到达：新专家 **0/128**（1.23 m `0/64`、1.18 m `0/64`） vs 冻结 CAT **1/128**（1.23 m `1/64`、1.18 m `0/64`）；虽然走到入口次数升至 `107/128`（冻结版 `93/128`），但整头安全进入入口反而从 `17/128` 降至 `9/128`。
+   - **结论与决策**：该轮 Actor-only 定向奖励与课程重训未能改善目标动作完成率，反而拉垮原有步态；按止损规则放弃该组权重，继续保留冻结 CAT 为基线。
+
+## 4. 2026-12-03 P4a 多初态标定与消融（zjut RTX 4090，12 种子配对）
+
+实验运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`），覆盖 12 个带确定性 `XY/yaw` 初态微扰的配对种子（`20261201–20261212`），锁定 `noise_level=0.0`、`kp_scale=kd_scale=1.0`、无外力推扰，所有对照臂在同一 `(场景, 种子)` 下初始位姿逐项严格一致（见 [checks.json](../runs/g1-p4a-unitree-corridor-20261203/checks.json) 与 [summary.json](../runs/g1-p4a-unitree-corridor-20261203/summary.json)）。
+
+### P4a-1：制动方式标定（窄走廊 `0.82 m` 封堵 `blocked`，`n=12`）
+
+| 制动策略 | 碰撞 / 跌倒 | 严格 2 s 停稳 | 最长静立（最小 / 中位） | 制动位移（中位 / P95） | 最小障碍净距（最小 / 中位） | 归零+1s 后 P95 角速度中位数 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `step`（原方案） | `0/12` / `0/12` | `7/12` | `1.28 s` / `2.00 s` | `0.454 m` / `0.587 m` | `0.917 m` / `1.181 m` | `0.273 rad/s` |
+| **`ramp`（0.8 s 斜坡，锁定）** | **`0/12` / `0/12`** | **`8/12`** | **`1.54 s` / `2.00 s`** | **`0.234 m` / `0.349 m`** | **`1.165 m` / `1.368 m`** | `0.276 rad/s` |
+
+### P4a-2：占用预测配对消融（锁定 `ramp`，每格 `n=12`）
+
+| 场景 | 对照臂 | 安全到达 | 碰撞 | 跌倒 | 安全停稳（无碰无摔且归零） | 严格 2 s 停稳 | 减速后恢复直行 | 最小障碍净距（最小 / 中位） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `crossing_near`（140 步） | `predicted` | `6/12` | **`0/12`** | `0/12` | `6/12` | `4/12` | `8/12` | `0.582 / 0.920 m` |
+| `crossing_near`（140 步） | `instant` | `9/12` | `3/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0.996 / 1.087 m` |
+| `crossing_near`（140 步） | `direct` | `12/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0.317 / 0.439 m` |
+| `bypass`（宽走廊静止） | `predicted` | `8/12` | `4/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0.573 / 0.791 m` |
+| `bypass`（宽走廊静止） | `instant` | `9/12` | `3/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0.673 / 0.839 m` |
+| `bypass`（宽走廊静止） | `direct` | `0/12` | **`12/12`** | `0/12` | `0/12` | `0/12` | `0/12` | `-0.021 / -0.013 m` |
+| `blocked`（窄走廊封堵） | `predicted` | `0/12` | **`0/12`** | `0/12` | **`12/12`** | `8/12` | `0/12` | `1.165 / 1.368 m` |
+| `blocked`（窄走廊封堵） | `instant` | `0/12` | **`0/12`** | `0/12` | **`12/12`** | `9/12` | `0/12` | `1.169 / 1.377 m` |
+| `blocked`（窄走廊封堵） | `direct` | `0/12` | **`12/12`** | `0/12` | `0/12` | `0/12` | `0/12` | `-0.020 / -0.017 m` |
+| `crossing_late`（170 步） | `predicted` | `0/12` | **`0/12`** | `0/12` | **`12/12`** | `5/12` | `0/12` | `0.789 / 0.892 m` |
+| `crossing_late`（170 步） | `instant` | `0/12` | **`0/12`** | `0/12` | **`12/12`** | `6/12` | `0/12` | `0.726 / 0.932 m` |
+| `crossing_late`（170 步） | `direct` | `12/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0/12` | `0.154 / 0.225 m` |
+
+### v1 暴露的 3 项边界与核实后根因（已从轨迹日志更正并修复）
+
+1. **`bypass` 与 `crossing_near/instant` v1 擦外墙（共 10 局）**：最小障碍净距始终为 `0.84–1.20 m`，全部终止于 `y ≈ -1.64 ~ -1.71 m`（外墙内表面 `|y| = 1.90 m`）。主因除侧绕子目标 `GOALS` 偏外（`±1.35 m`）外，还包含 [evaluate_cat_corridor_avoidance.py](../tools/experiments/evaluate_cat_corridor_avoidance.py) 控制接口耦合：Unitree `deploy.yaml` 将 `lin_vel_y` 限在 `±0.3 m/s`、`ang_vel_z` 限在 `±0.2 rad/s`，长期横移诱发偏航漂移后，原 `set_waypoint()` 分轴独立 clamp 且不按航向误差降 `vx`，导致 `vx` 沿偏斜机头持续推向墙面；此外 [cat_corridor_avoidance.py](../src/embodied_learning/tasks/cat_corridor_avoidance.py) 原 `0.12 m/s` 死区在 3 局 `bypass/predicted` 漏过了 LiDAR 表面抖动。v2 已内收 `GOALS` 至 `(±1.15, ±1.12)`、新增矢量等比限幅与航向限速函数 `compute_unitree_waypoint_command()`、并将速度死区提高至 `0.18 m/s`。
+2. **`UNAVAILABLE` 滞留并非“0.30 s 轨道过期”，而是未标定阈值 + 不可恢复状态机**：复查 v1 原始日志确认，触发 `UNAVAILABLE` 后 LiDAR 始终持续命中（`none_after = 0`）。实际是 `decide()` 仍硬编码未标定的 `travel_m = 0.84 m`（而 `ramp` 实测最大仅 `0.372 m`）与 `speed <= 0.58 m/s` 上限，叠加 `x < -1.65 m` 绕行截断，导致机器人早早被判为 `insufficient_braking_distance -> no_stopping_fallback -> UNAVAILABLE`；同时循环禁止 `STOP/UNAVAILABLE` 重规划，障碍离开后仍原地超时。v2 已按实测 `ramp` 制动包络标定 `travel_m`（`0.38 / 0.50 m`）、放宽速度上限至 `0.70 m/s`、并允许连续 2 次净空扫描后从 `STOP/UNAVAILABLE` 恢复 `CONTINUE`。
+3. **行进急停后的 Unitree 怠速晃动底噪**：两档制动在 `blocked` 上均实现无碰撞停稳，但归零 1 秒后机身 `P95` 角速度中位数仍为 `0.273–0.280 rad/s`（大于严格静立门槛 `0.20 rad/s`），属于 Unitree Velocity v0 急停后的固有微步/躯干微晃边界。
+
+### P4a v2 复测结果（2026-12-03，`zjut` RTX 4090，8 种子配对，锁定 `ramp`）
+
+v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`），在 8 个带初态微扰的配对种子（`20261201–20261208`，`noise_level=0.0`、`kp_scale=kd_scale=1.0`、无推扰）上验证修复效果，并新增 `crossing_conflict`（`appearance_step=150, start_y=-1.47`）以提供 `direct` 真实碰撞对照（见 [v2 checks.json](../runs/g1-p4a-unitree-corridor-20261203-v2/checks.json) 与 [v2 summary.json](../runs/g1-p4a-unitree-corridor-20261203-v2/summary.json)；`reuse_existing=true`、`lock_stop_profile=ramp`）。
+
+| 场景 | 对照臂 | 安全到达 | 碰撞 | 跌倒 | 安全停稳（未到达且零碰零摔） | 严格 2 s 停稳 | 减速/停车后恢复 | 最小障碍净距（最小 / 中位） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `crossing_near`（140 步） | `predicted` | **`8/8`** | **`0/8`** | `0/8` | `0/8` | `0/8` | `8/8` / `1/8` | `0.569 / 0.619 m` |
+| `crossing_near`（140 步） | `instant` | `6/8` | `2/8` | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `-0.012 / 1.037 m` |
+| `crossing_near`（140 步） | `direct` | `8/8` | `0/8` | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `0.350 / 0.411 m` |
+| `crossing_conflict`（新增） | `predicted` | `7/8` | `1/8` | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `-0.009 / 0.785 m` |
+| `crossing_conflict`（新增） | `instant` | **`8/8`** | **`0/8`** | `0/8` | `0/8` | `0/8` | `0/8` / **`8/8`** | `0.331 / 0.585 m` |
+| `crossing_conflict`（新增） | `direct` | `0/8` | **`8/8`** | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `-0.021 / -0.017 m` |
+| `bypass`（宽走廊静止） | `predicted` | **`8/8`** | **`0/8`** | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `0.408 / 0.496 m` |
+| `bypass`（宽走廊静止） | `instant` | **`8/8`** | **`0/8`** | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `0.412 / 0.499 m` |
+| `bypass`（宽走廊静止） | `direct` | `0/8` | **`8/8`** | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `-0.021 / -0.016 m` |
+| `blocked`（窄走廊封堵） | `predicted` | `0/8` | **`0/8`** | `0/8` | **`8/8`** | `5/8` | `0/8` / `0/8` | `1.125 / 1.406 m` |
+| `blocked`（窄走廊封堵） | `instant` | `0/8` | **`0/8`** | `0/8` | **`8/8`** | `6/8` | `0/8` / `0/8` | `1.195 / 1.348 m` |
+| `blocked`（窄走廊封堵） | `direct` | `0/8` | **`8/8`** | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `-0.018 / -0.015 m` |
+| `crossing_late`（170 步） | `predicted` | **`8/8`** | **`0/8`** | `0/8` | `0/8` | `0/8` | `1/8` / `1/8` | `0.603 / 0.770 m` |
+| `crossing_late`（170 步） | `instant` | `7/8` | `1/8` | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `-0.014 / 0.830 m` |
+| `crossing_late`（170 步） | `direct` | `8/8` | `0/8` | `0/8` | `0/8` | `0/8` | `0/8` / `0/8` | `0.080 / 0.179 m` |
+
+- **v2 核心结论与剩余 4 局非 `direct` 碰撞的精确归因**：
+  1. **外墙擦碰归零，安全恢复跑通**：全部 `bypass`、`crossing_near` 和 `crossing_late` 均不再擦墙；`predicted` 在 5 个场景合计 **39/40 安全通过或安全停稳**（其中可通行 4 场景 `31/32` 到达）。
+  2. **`instant` 缺速度预测导致选错绕行方向（3 局碰撞）**：`crossing_near/instant`（`20261203`、`20261207`）与 `crossing_late/instant`（`20261202`）均因忽略 `+y` 移动趋势，在障碍经过 `-0.33 m` 时错选 `left`（`+1.12`），在 `x ≈ -0.25~-0.28 m, y ≈ +0.96~1.00 m` 处正面撞上已走到 `y = 1.47 m` 的障碍（`min_clear = -0.011 ~ -0.014 m`）。
+  3. **`crossing_conflict/predicted`（`20261205`）单次锁死绕行边界**：第 160 步（障碍刚入场第 3 帧、位于视野边缘 `y = -1.37 m`）时 3 帧速度低估为 `+0.273 m/s`（真值 `0.50 m/s`），导致规划器误判 `right` 冲突而锁定 `active_route = left`；虽然第 175 步速度估计已收敛到 `0.472 m/s`，但已提交的 `active_route` 不可重规划，最终在 `(-0.269, 0.979)` 碰撞（`min_clear = -0.009 m`）。
+
+## 5. 待处理工程卫生提示
+
+- 当前工作区处于 `cat-static-dynamic-v1`（`HEAD` 为 `e627c36`），存在 2026-11-20、2026-11-25 与 2026-12-03 的多处未提交修改及新增文件（规划文档、`cat_high_level_planner.py`、`cat_corridor_avoidance.py`、`cat_training_speed.py` 及对应测试/评估脚本等）。
+- 而 `zjut` 主克隆 `/home/sunxun/embodied-learning` 最近两轮训练产物 `checks.json` 记录的 `simulator_commit` 为 `513ea40`（P4a v1/v2 均通过独立 staging 目录 `/home/sunxun/embodied-learning-p4a-20261203{,-v2}` 并附带 `provenance.json` 运行）。下一次向 `zjut` 开启 Stage 2（P2a）训练前，务必先整理本地分支/提交，确保主克隆与远端可追溯对齐。

@@ -94,6 +94,7 @@ class CatTaskState:
                 "Risk guidance pilot requires offline source task fields."
             )
         self.risk_alpha = self.risk_alpha_delayed = None
+        self.training_speed = None
         self.execution_profile = execution_profile
         self.unitree_bridge = unitree_bridge
         if task_profile == "cat_source_v1" and recovery_options:
@@ -544,6 +545,10 @@ class CatTaskState:
             )
             command[invalid] = 0
             self.gait.last_command = command.clone()
+        if self.training_speed is not None:
+            command = self.training_speed.apply(
+                command, self.initial, invalid, advance=not same_step
+            )
         gf = (
             sample.guidance
             * (command[:, 0, None, None] > 0.5)
@@ -589,7 +594,11 @@ class CatTaskState:
             bf[ids] = sample.sdf_gradient[ids]
             delayed_gf, delayed_bf, delayed_sdf = gf, bf, sample.sdf
             delayed_command = command
-        if self.arrival_control or self.traversal_safety is not None:
+        if (
+            self.arrival_control
+            or self.traversal_safety is not None
+            or self.training_speed is not None
+        ):
             # Match the Actor's desired speed to the command used by rewards.
             # Delayed point SDF/BF/GF observations retain their existing semantics.
             delayed_command = command
