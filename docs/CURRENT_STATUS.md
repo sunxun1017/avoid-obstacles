@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | **P0 基线冻结** | 基本完成 | 已锁定冻结 CAT（`b714ebd2…`）与 Unitree Velocity v0；1.50 m 混合布局 32 局配对基线已跑完（中路跨栏 `0/32`、左路低顶 `0/32`、右路绕行 `26/32`，见 [summary.json](../runs/g1-cat-paired-routes-20261120/seed-20261120-n32/summary.json)）。 |
 | **P1 稳态站立** | 已有主基线 | 64 局无扰动配对站立：Unitree **60/64** vs CAT **8/11**（见 [results.json](../runs/g1-official-stand-paired-20261118/results.json)），已选定 Unitree 零速站立；待补新初态快照无扰动复测。 |
-| **P2 / P2a 静态场景库与专家能力** | **当前卡点** | 2026-11-25 两轮补训与左路速度扫描均未超过冻结 CAT（详见第 3 节）；十类完整静态场景库尚未全面铺开。 |
+| **P2 / P2a 静态场景库与专家能力** | **Stage 2 低顶标定与 PPO 基础设施完成，跨栏重训启动** | 已完成 PPO Critic 预热 + KL 锚定 + 同构 Actor/Critic 热启基础设施（[ppo.py](../src/embodied_learning/algorithms/ppo.py)、[brax_ppo.py](../src/embodied_learning/algorithms/brax_ppo.py)）与 12-DoF 低顶物理可达性标定（见 [summary.json](../runs/g1-cat-low-roof-calibration-20261203/summary.json)）：`1.35–1.40 m` 为 `16/16`、`1.30 m` 为 `13/16`、`1.25 m` 为 `1/16`、`≤1.22 m` 为 `0/16`，已将 12-DoF 低顶验收区间锁定至 `1.30–1.35 m`；即将于 `zjut` 启动长 rollout（`160/80`）+ Critic 预热 + KL 锚定连续跨栏重训（详见第 4.5 节）。 |
 | **P2b 专家交接** | 挂起 | 优先排查并解决单项跨栏/低顶执行问题后，再启动连续入口出口交接测试。 |
 | **P3 静态上层选路** | 最小原型跑通 | [cat_high_level_planner.py](../src/embodied_learning/tasks/cat_high_level_planner.py) 在 1.50 m 混合布局 CPU MJLab 跑完 4 局对照：开规划 **3/4** 到达（1 超时，4/4 选右绕），直给 CAT **0/4**（4 碰撞，见 [static-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/static-cpu-n4.json)、[direct-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/direct-cpu-n4.json)）。目前仍使用预制路线，未接地图自动候选生成。 |
 | **P4 静态在线闭环** | 未开始 | 静态在线建图、多子目标异步场切换空窗与死胡同换路尚未闭环集成。 |
@@ -101,7 +101,24 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
   2. **`instant` 缺速度预测导致选错绕行方向（3 局碰撞）**：`crossing_near/instant`（`20261203`、`20261207`）与 `crossing_late/instant`（`20261202`）均因忽略 `+y` 移动趋势，在障碍经过 `-0.33 m` 时错选 `left`（`+1.12`），在 `x ≈ -0.25~-0.28 m, y ≈ +0.96~1.00 m` 处正面撞上已走到 `y = 1.47 m` 的障碍（`min_clear = -0.011 ~ -0.014 m`）。
   3. **`crossing_conflict/predicted`（`20261205`）单次锁死绕行边界**：第 160 步（障碍刚入场第 3 帧、位于视野边缘 `y = -1.37 m`）时 3 帧速度低估为 `+0.273 m/s`（真值 `0.50 m/s`），导致规划器误判 `right` 冲突而锁定 `active_route = left`；虽然第 175 步速度估计已收敛到 `0.472 m/s`，但已提交的 `active_route` 不可重规划，最终在 `(-0.269, 0.979)` 碰撞（`min_clear = -0.009 m`）。
 
+## 4.5 2026-12-03 Stage 2：12-DoF 低顶可达下限标定与 PPO 基础设施
+
+- **PPO 微调基础设施**（[ppo.py](../src/embodied_learning/algorithms/ppo.py)、[brax_ppo.py](../src/embodied_learning/algorithms/brax_ppo.py)、[test_cat_source_ppo_alignment.py](../tests/test_cat_source_ppo_alignment.py)）：已新增向后兼容的 `critic_warmup_iterations`（冻结 Actor 仅更新 Critic）、`actor_kl_anchor_weight`（对冻结父分布施加高斯 KL 锚定防遗忘）与 `warmstart_actor_critic`（同构 162/250/12 接口同时继承父 Actor 与父 Critic 并重置优化器），全套单元测试 `767 passed`。
+- **12-DoF 低顶物理可达性标定**（脚本：[calibrate_cat_low_roof_limit.py](../tools/experiments/calibrate_cat_low_roof_limit.py) · 产物：[summary.json](../runs/g1-cat-low-roof-calibration-20261203/summary.json)）：
+  - **Part A 运动学静态下限（CPU MuJoCo，腰部锁死 `(0,0,0)`，`head_radius=0.06 m`）**：在 `ankle_pitch` 触及下限 `-0.8727 rad` 之前（`knee=1.70 rad, hip=-0.85 rad, ankle=-0.85 rad`），最小头顶高度为 **`1.1094 m`**（骨盆 `0.5754 m`、胫骨离地 `0.1485 m`）；极限屈膝至 `knee=2.85 rad` 时静态头顶可压到 `0.8148 m`（踝关节已饱和，不具步态余量）。
+  - **Part B 闭环高度扫描（冻结 CAT `b714ebd2…`，宽 `2.20 m` 无侧墙干扰走廊，顶长 `1.30 m`，每档 `n=16`，`cuda:0`）**：
+
+| 低顶底高 | 成功率 | 碰撞 / 跌倒 | 到达入口 | 整头安全入顶 | 入顶时头顶高（中位 / 范围） | 顶下最小头顶（最小 / 中位） | 首碰类型 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `1.40 m` | **`16/16`** | `0/16` / `0/16` | `16/16` | `16/16` | `1.3056 m` (`1.261–1.325`) | `1.169 / 1.235 m` | `none 16` |
+| `1.35 m` | **`16/16`** | `0/16` / `0/16` | `16/16` | `16/16` | `1.2990 m` (`1.265–1.319`) | `1.177 / 1.217 m` | `none 16` |
+| `1.30 m` | **`13/16`** | `3/16` / `0/16` | `16/16` | `13/16` | `1.2903 m` (`1.247–1.313`) | `1.166 / 1.205 m` | `roof 3` |
+| `1.25 m` | `1/16` | `15/16` / `0/16` | `11/16` | `1/16` | `1.2774 m` (`1.218–1.302`) | `1.169 / 1.272 m` | `roof 15` |
+| `1.22 m` | `0/16` | `16/16` / `0/16` | `2/16` | `0/16` | `1.2359 m` (`1.222–1.250`) | `1.222 / 1.236 m` | `roof 16` |
+| `1.18 m` | `0/16` | `16/16` / `0/16` | `5/16` | `0/16` | `1.2467 m` (`1.209–1.294`) | `1.209 / 1.247 m` | `roof 16` |
+
+- **结论与路线锁定**：冻结 12-DoF CAT 在 `1.35–1.40 m` 可稳定 `16/16` 通行，在 `1.25–1.30 m` 出现入口俯身不足的悬崖跌落，而在 `≤ 1.22 m` 处于 `0/16`（不建议在不开放 `waist_pitch` 的 12-DoF 上强攻 `1.18 m` 低顶）；后续 12-DoF 低顶锚点与静态验收区间锁定在 **`1.30–1.35 m`**，如需通过更低通道再另行立项开放腰部俯仰（13-DoF）。
+
 ## 5. 待处理工程卫生提示
 
-- 当前工作区处于 `cat-static-dynamic-v1`（`HEAD` 为 `e627c36`），存在 2026-11-20、2026-11-25 与 2026-12-03 的多处未提交修改及新增文件（规划文档、`cat_high_level_planner.py`、`cat_corridor_avoidance.py`、`cat_training_speed.py` 及对应测试/评估脚本等）。
-- 而 `zjut` 主克隆 `/home/sunxun/embodied-learning` 最近两轮训练产物 `checks.json` 记录的 `simulator_commit` 为 `513ea40`（P4a v1/v2 均通过独立 staging 目录 `/home/sunxun/embodied-learning-p4a-20261203{,-v2}` 并附带 `provenance.json` 运行）。下一次向 `zjut` 开启 Stage 2（P2a）训练前，务必先整理本地分支/提交，确保主克隆与远端可追溯对齐。
+- 当前工作区已切出干净本地分支 `route-a-stage2`（Stage 1 固化提交 `f3ceea7`，Stage 2 基建完成后再作一次干净提交并同步 `zjut`），保证本地与远程代码状态完全可追溯。

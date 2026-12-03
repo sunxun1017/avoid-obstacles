@@ -97,10 +97,28 @@ class SourcePPO(PPO):
     """Trajectory minibatches and the pinned Brax loss/gradient semantics."""
 
     def __init__(
-        self, *args, source_unroll_steps=None, source_standing_consistency_weight=0.0, **kwargs
+        self,
+        *args,
+        source_unroll_steps=None,
+        source_standing_consistency_weight=0.0,
+        critic_warmup_iterations=0,
+        actor_kl_anchor_weight=0.0,
+        **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.source_standing_consistency_weight = source_standing_consistency_weight
+        if type(critic_warmup_iterations) is not int or critic_warmup_iterations < 0:
+            raise ValueError("critic_warmup_iterations must be a nonnegative int.")
+        if (
+            type(actor_kl_anchor_weight) not in (int, float)
+            or not math.isfinite(actor_kl_anchor_weight)
+            or actor_kl_anchor_weight < 0
+        ):
+            raise ValueError("actor_kl_anchor_weight must be finite and >= 0.")
+        self.critic_warmup_iterations = critic_warmup_iterations
+        self.actor_kl_anchor_weight = float(actor_kl_anchor_weight)
+        self.completed_updates = 0
+        self.anchor_actor = None
         if (
             self.actor.is_recurrent
             or self.critic.is_recurrent
@@ -202,9 +220,36 @@ class SourcePPO(PPO):
             return noisy_logits.new_zeros(()), mask.float().mean()
         with torch.no_grad():
             clean_logits = self.actor.mlp(self.actor.get_latent(clean))
-            clean_action = self.actor.distribution.deterministic_output(clean_logits).tanh()
-        noisy_action = self.actor.distribution.deterministic_output(noisy_logits[mask]).tanh()
+            clean_action = self.actor.distribution.deterministic_output(
+                clean_logits
+            ).tanh()
+        noisy_action = self.actor.distribution.deterministic_output(
+            noisy_logits[mask]
+        ).tanh()
         return F.mse_loss(noisy_action, clean_action), mask.float().mean()
+
+    def set_anchor_actor(self, actor: nn.Module) -> None:
+        """Freeze a reference actor distribution for KL-anchored fine-tuning."""
+        actor = actor.to(self.device)
+        actor.eval()
+        for param in actor.parameters():
+            param.requires_grad_(False)
+        self.anchor_actor = actor
+
+    def _actor_kl_anchor(self, observations, logits):
+        action_dim = self.storage.actions_shape[0]
+        cur_mean, cur_raw = logits.split(action_dim, dim=-1)
+        cur_std = F.softplus(cur_raw) + 0.001
+        with torch.no_grad():
+            ref_logits = self.anchor_actor.mlp(
+                self.anchor_actor.get_latent(observations)
+            )
+            ref_mean, ref_raw = ref_logits.split(action_dim, dim=-1)
+            ref_std = F.softplus(ref_raw) + 0.001
+        var_ratio = (cur_std / ref_std).square()
+        mean_diff = ((cur_mean - ref_mean) / ref_std).square()
+        kl = 0.5 * (var_ratio + mean_diff - 1.0 - var_ratio.log())
+        return kl.sum(dim=-1).mean()
 
     def update(self):
         st = self.storage
@@ -213,12 +258,15 @@ class SourcePPO(PPO):
         length, count, data, bootstrap_observations = self._trajectory_batches()
         width = count // self.num_mini_batches
         sums = dict(value=0.0, surrogate=0.0, entropy=0.0, global_grad_norm=0.0)
-        consistency_sum = fraction_sum = 0.0
+        consistency_sum = fraction_sum = kl_sum = 0.0
         consistency_weight = self.source_standing_consistency_weight
+        kl_weight = self.actor_kl_anchor_weight
+        warmup = self.completed_updates < self.critic_warmup_iterations
         self.last_batch_shapes = []
-        parameters = list(chain(self.actor.parameters(), self.critic.parameters()))
+        critic_parameters = list(self.critic.parameters())
+        parameters = list(chain(self.actor.parameters(), critic_parameters))
         for _ in range(self.num_learning_epochs):
-            # Shuffle complete 20-step unrolls, not individual transitions.
+            # Shuffle complete unrolls, not individual transitions.
             order = torch.randperm(count, device=self.device)
             for offset in range(0, count, width):
                 slots = order[offset : offset + width]
@@ -246,6 +294,20 @@ class SourcePPO(PPO):
                     advantages = (advantages - advantages.mean()) / (
                         advantages.std(correction=0) + 1e-8
                     )
+                value_loss = 0.25 * (targets - values).square().mean()
+                if warmup:
+                    self.optimizer.zero_grad(set_to_none=True)
+                    value_loss.backward()
+                    norm = nn.utils.clip_grad_norm_(
+                        critic_parameters,
+                        self.max_grad_norm,
+                        error_if_nonfinite=True,
+                    )
+                    self.optimizer.step()
+                    sums["value"] += float(value_loss.detach())
+                    sums["global_grad_norm"] += float(norm.detach())
+                    self.last_batch_shapes.append((length, width))
+                    continue
                 logits = self.actor.mlp(self.actor.get_latent(observations))
                 self.actor.distribution.update(logits)
                 raw = (
@@ -262,15 +324,20 @@ class SourcePPO(PPO):
                     ratio.clamp(1 - self.clip_param, 1 + self.clip_param)
                     * advantages,
                 ).mean()
-                value_loss = 0.25 * (targets - values).square().mean()
                 entropy = self.actor.output_entropy.mean()
                 loss = policy_loss + value_loss - self.entropy_coef * entropy
                 if consistency_weight:
-                    consistency, selected_fraction = self._standing_consistency(observations, logits)
+                    consistency, selected_fraction = self._standing_consistency(
+                        observations, logits
+                    )
                     loss = loss + consistency_weight * consistency
                     consistency_sum += float(consistency.detach())
                     fraction_sum += float(selected_fraction)
-                self.optimizer.zero_grad()
+                if kl_weight and self.anchor_actor is not None:
+                    kl = self._actor_kl_anchor(observations, logits)
+                    loss = loss + kl_weight * kl
+                    kl_sum += float(kl.detach())
+                self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 # Brax clips the combined actor + critic gradient tree.
                 norm = nn.utils.clip_grad_norm_(
@@ -283,8 +350,14 @@ class SourcePPO(PPO):
                     sums[key] += float(value.detach())
                 self.last_batch_shapes.append((length, width))
         st.clear()
+        self.completed_updates += 1
         updates = self.num_learning_epochs * self.num_mini_batches
         if consistency_weight:
             sums["standing_noise_consistency"] = consistency_sum
             sums["standing_noise_fraction"] = fraction_sum
-        return {key: value / updates for key, value in sums.items()}
+        if kl_weight and not warmup:
+            sums["actor_kl_anchor"] = kl_sum
+        out = {key: value / updates for key, value in sums.items()}
+        if self.critic_warmup_iterations > 0:
+            out["critic_warmup"] = 1.0 if warmup else 0.0
+        return out

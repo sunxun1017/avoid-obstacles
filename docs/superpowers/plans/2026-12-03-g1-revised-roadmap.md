@@ -35,7 +35,7 @@
 | 阶段 | 当前优先级 | 交付目标与验收条件 |
 | --- | --- | --- |
 | **Stage 1：P4a 走廊动态避障** | **v2 8 种子复测完成（39/40 安全）** | v1（12 种子）锁定 `ramp` 制动；v2（8 种子 × 5 场景）修正矢量限幅、内收子目标（`±1.12 m`）、标定 `ramp` 制动参数并开放 `STOP/UNAVAILABLE` 清空恢复后，`bypass` **`8/8`** 无碰撞到达，`crossing_near` 与 `crossing_late` 中 `predicted` **`8/8`** 到达（`instant` 出现选错侧碰撞），`blocked` **`8/8`** 安全停稳，新增 `crossing_conflict` 中 `direct` `8/8` 碰撞、`predicted` `7/8` 安全绕行、`instant` `8/8` 停等恢复。 |
-| **Stage 2：P2a 跨栏修复与低顶下限标定** | 下一阶段（`zjut` GPU） | 按修正后的 Critic 预热 + 长 rollout 协议重训连续跨栏专家，在全新留出布局上跑赢冻结 CAT；同步标定 12-DoF 低顶可达高度下限。 |
+| **Stage 2：P2a 跨栏修复与低顶下限标定** | **进行中（低顶标定 & PPO 基建完成）** | 已完成 12-DoF 低顶物理可达性标定（`1.35–1.40 m` `16/16`、`1.30 m` `13/16`、`1.25 m` `1/16`、`≤1.22 m` `0/16`，锁定 12-DoF 低顶验收区间为 `1.30–1.35 m`）与 PPO Critic 预热 / KL 锚定基础设施；正在 `zjut` GPU 启动长 rollout 连续跨栏重训。 |
 | **Stage 3：P2b / P4b 交接与 P3 扩展** | 依赖 Stage 1–2 | 在真实出口→入口分布上验证 Unitree ↔ CAT 与终点站立交接（P2b/P4b），并将 P3 静态选路扩展到地图自动生成候选。 |
 | **Stage 4：P4 静态在线闭环** | 最后集成 | 推进双缓冲异步建场、消除目标切换空窗，在遮挡与多路径场景跑通在线闭环（局部导航规划控制计算尽量压至 P95 < 50 ms）。 |
 
@@ -44,5 +44,6 @@
 - **2026-12-03 Stage 1（P4a v1，12 种子 & v2，8 种子，zjut RTX 4090）**：
   - v1：[summary.json](../../../runs/g1-p4a-unitree-corridor-20261203/summary.json) · [checks.json](../../../runs/g1-p4a-unitree-corridor-20261203/checks.json)（`ramp` 将中位制动距离压至 `0.234 m`）。
   - v2：[summary.json](../../../runs/g1-p4a-unitree-corridor-20261203-v2/summary.json) · [checks.json](../../../runs/g1-p4a-unitree-corridor-20261203-v2/checks.json)（修正控制矢量限幅与航向限速、子目标内收至 `±1.12 m`、用实测 `ramp` 距离重标定 `decide()`、`STOP/UNAVAILABLE` 清空恢复并加入 `crossing_conflict`；`predicted` 在 5 场景共 `39/40` 安全，`bypass`/`crossing_near`/`crossing_late` 全 `8/8` 无碰撞到达，`blocked` `8/8` 安全停稳；下一步进入 **Stage 2：在 `zjut` GPU 推进 P2a 连续跨栏 Critic 预热 + 长 rollout 重训与低顶可达下限标定**）。
+- **2026-12-03 Stage 2 Phase 1（12-DoF 低顶标定与 PPO 基础设施）**：完成 [summary.json](../../../runs/g1-cat-low-roof-calibration-20261203/summary.json) 与 [ppo.py](../../../src/embodied_learning/algorithms/ppo.py) / [brax_ppo.py](../../../src/embodied_learning/algorithms/brax_ppo.py) 改动。12-DoF 静态运动学极限在踝俯仰饱和前为 `1.1094 m`，闭环冻结 CAT 在 `1.35–1.40 m` 稳定 `16/16`、`1.30 m` 为 `13/16`、`1.25 m` 为 `1/16`、`≤1.22 m` 为 `0/16`；锁定 12-DoF 低顶区间至 `1.30–1.35 m`，并启动 [train_p2a_hurdle_expert.py](../../../tools/experiments/train_p2a_hurdle_expert.py) 连续跨栏重训。
 - 详细规格与历史基线继续参见 [室内导航与站立计划](2026-11-20-g1-indoor-navigation-and-standing.md) 与 [上层导航规划器方案](2026-11-20-g1-high-level-navigation-planner.md)。
 - 最新进度、实验数字与负结果归档见 [CURRENT_STATUS.md](../../CURRENT_STATUS.md)。

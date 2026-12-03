@@ -35,6 +35,8 @@ class PpoConfig:
     optimization_profile: str = "rsl_v1"
     source_unroll_steps: int | None = None
     source_standing_consistency_weight: float = 0.0
+    critic_warmup_iterations: int = 0
+    actor_kl_anchor_weight: float = 0.0
 
     def __post_init__(self) -> None:
         if self.optimization_profile not in ("rsl_v1", "brax_0_12_3_v1"):
@@ -55,7 +57,30 @@ class PpoConfig:
             or weight < 0
             or (weight and self.optimization_profile != "brax_0_12_3_v1")
         ):
-            raise ValueError("Standing noise consistency requires a finite source PPO weight.")
+            raise ValueError(
+                "Standing noise consistency requires a finite source PPO weight."
+            )
+        if (
+            type(self.critic_warmup_iterations) is not int
+            or self.critic_warmup_iterations < 0
+            or (
+                self.critic_warmup_iterations
+                and self.optimization_profile != "brax_0_12_3_v1"
+            )
+        ):
+            raise ValueError(
+                "Critic warmup requires a nonnegative integer with source PPO."
+            )
+        kl_weight = self.actor_kl_anchor_weight
+        if (
+            type(kl_weight) not in (int, float)
+            or not math.isfinite(kl_weight)
+            or kl_weight < 0
+            or (kl_weight and self.optimization_profile != "brax_0_12_3_v1")
+        ):
+            raise ValueError(
+                "Actor KL anchor requires a finite nonnegative source PPO weight."
+            )
         for name in (
             "iterations",
             "rollout_steps",
@@ -158,6 +183,14 @@ class PpoConfig:
                 result["algorithm"]["source_standing_consistency_weight"] = (
                     self.source_standing_consistency_weight
                 )
+            if self.critic_warmup_iterations:
+                result["algorithm"]["critic_warmup_iterations"] = (
+                    self.critic_warmup_iterations
+                )
+            if self.actor_kl_anchor_weight:
+                result["algorithm"]["actor_kl_anchor_weight"] = float(
+                    self.actor_kl_anchor_weight
+                )
         return result
 
 
@@ -169,13 +202,20 @@ def train_specialist(
     resume: Path | None = None,
     warmstart: Path | None = None,
     warmstart_actor: Path | None = None,
+    warmstart_actor_critic: Path | None = None,
 ) -> Path:
     """Train, strictly resume, or explicitly warmstart a research specialist.
 
     Torch checkpoints contain Python training state: load trusted files only.
     The last checkpoint and each periodic checkpoint embed their full contract.
     """
-    if sum(x is not None for x in (resume, warmstart, warmstart_actor)) > 1:
+    if (
+        sum(
+            x is not None
+            for x in (resume, warmstart, warmstart_actor, warmstart_actor_critic)
+        )
+        > 1
+    ):
         raise ValueError("PPO resume and warmstart are mutually exclusive.")
     if getattr(env, "inference_only", False):
         raise ValueError("Cannot train an inference-only environment.")
@@ -239,6 +279,8 @@ def train_specialist(
         actual.setdefault("optimization_profile", "rsl_v1")
         actual.setdefault("source_unroll_steps", None)
         actual.setdefault("source_standing_consistency_weight", 0.0)
+        actual.setdefault("critic_warmup_iterations", 0)
+        actual.setdefault("actor_kl_anchor_weight", 0.0)
         if actual["critic_hidden_dims"] is not None:
             actual["critic_hidden_dims"] = tuple(actual["critic_hidden_dims"])
         if expected != actual or restored["training_scenes"] != training_scenes:
@@ -266,9 +308,61 @@ def train_specialist(
             training_scenes=training_scenes,
             device=env.device,
         )
+    actor_critic_init = None
+    if warmstart_actor_critic is not None:
+        from embodied_learning.tasks.cat_foot_guidance import sha256
+
+        saved_ac = torch.load(
+            warmstart_actor_critic, map_location=env.device, weights_only=False
+        )
+        saved_contract = PolicyContract.from_dict(saved_ac["field_contract"])
+        for attr in (
+            "actor_dim",
+            "critic_dim",
+            "action_dim",
+            "hidden_dims",
+            "critic_hidden_dims",
+            "normalization",
+            "activation",
+        ):
+            if getattr(saved_contract, attr) != getattr(contract, attr):
+                raise ValueError(
+                    f"Actor+Critic warmstart {attr} mismatch."
+                )
+        for group in ("actor_state_dict", "critic_state_dict"):
+            tensors = saved_ac.get(group)
+            if (
+                not isinstance(tensors, dict)
+                or not tensors
+                or any(
+                    not isinstance(v, torch.Tensor)
+                    or not torch.isfinite(v).all()
+                    for v in tensors.values()
+                )
+            ):
+                raise ValueError(
+                    f"Invalid {group} in warmstart_actor_critic."
+                )
+        actor_critic_init = saved_ac
+        provenance = dict(
+            migration="cat_same_interface_actor_critic_v1",
+            parent_checkpoint=str(Path(warmstart_actor_critic).resolve()),
+            parent_sha256=sha256(warmstart_actor_critic),
+            parent_completed_iterations=saved_ac.get("completed_iterations"),
+            actor_restored=True,
+            critic_restored=True,
+            optimizer_restored=False,
+        )
     output_dir = Path(output_dir)
     configuration_path = output_dir / "config.json"
-    parent = warmstart if warmstart is not None else warmstart_actor
+    parent = next(
+        (
+            x
+            for x in (warmstart, warmstart_actor, warmstart_actor_critic)
+            if x is not None
+        ),
+        None,
+    )
     if parent is not None and (
         configuration_path.exists()
         or output_dir.resolve() == Path(parent).resolve().parent
@@ -286,6 +380,8 @@ def train_specialist(
         old.setdefault("optimization_profile", "rsl_v1")
         old.setdefault("source_unroll_steps", None)
         old.setdefault("source_standing_consistency_weight", 0.0)
+        old.setdefault("critic_warmup_iterations", 0)
+        old.setdefault("actor_kl_anchor_weight", 0.0)
         comparable_old, comparable_new = old.copy(), serial_config.copy()
         for key in ("iterations", "save_interval"):
             comparable_old.pop(key)
@@ -355,6 +451,8 @@ def train_specialist(
     if restored:
         runner.alg.load(restored, load_cfg=None, strict=True)
         runner.current_learning_iteration = restored["completed_iterations"]
+        if hasattr(runner.alg, "completed_updates"):
+            runner.alg.completed_updates = int(restored["completed_iterations"])
         if hasattr(env, "training_step"):
             env.training_step = restored.get("environment_steps", 0)
         torch.set_rng_state(restored["torch_rng"].cpu())
@@ -375,6 +473,19 @@ def train_specialist(
         if hasattr(env, "training_step"):
             env.training_step = 0
         torch.save(runner.alg.save(), output_dir / "actor-initialization.pt")
+    elif actor_critic_init is not None:
+        runner.alg.actor.load_state_dict(
+            actor_critic_init["actor_state_dict"], strict=True
+        )
+        runner.alg.critic.load_state_dict(
+            actor_critic_init["critic_state_dict"], strict=True
+        )
+        if hasattr(env, "training_step"):
+            env.training_step = 0
+    if config.actor_kl_anchor_weight > 0.0 and hasattr(
+        runner.alg, "set_anchor_actor"
+    ):
+        runner.alg.set_anchor_actor(copy.deepcopy(runner.alg.actor))
     initial.append(
         torch.nn.utils.parameters_to_vector(runner.alg.actor.parameters())
         .detach()

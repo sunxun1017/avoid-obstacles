@@ -285,3 +285,214 @@ def test_source_loader_rejects_conflicting_network_activation():
     )
     with pytest.raises(ValueError, match="activation"):
         _make_model(contract, "cpu", stochastic=True)
+
+
+def _make_source_ppo(
+    *,
+    num_envs=8,
+    rollout_steps=4,
+    unroll_steps=4,
+    mini_batches=2,
+    critic_warmup=0,
+    kl_weight=0.0,
+):
+    from rsl_rl.storage import RolloutStorage
+
+    from embodied_learning.algorithms.brax_ppo import SourceMLPModel, SourcePPO
+
+    obs = TensorDict(
+        dict(actor=torch.randn(num_envs, 4), critic=torch.randn(num_envs, 5)),
+        batch_size=[num_envs],
+    )
+    groups = dict(actor=["actor"], critic=["critic"])
+    actor = SourceMLPModel(
+        obs,
+        groups,
+        "actor",
+        2,
+        hidden_dims=[8],
+        activation="swish",
+        distribution_cfg=dict(
+            class_name="embodied_learning.algorithms.brax_ppo:SourceNormalTanh"
+        ),
+    )
+    critic = SourceMLPModel(
+        obs, groups, "critic", 1, hidden_dims=[8], activation="swish"
+    )
+    storage = RolloutStorage("rl", num_envs, rollout_steps, obs, [2])
+    alg = SourcePPO(
+        actor,
+        critic,
+        storage,
+        num_learning_epochs=2,
+        num_mini_batches=mini_batches,
+        learning_rate=0.0003,
+        gamma=0.97,
+        lam=0.95,
+        schedule="fixed",
+        use_clipped_value_loss=False,
+        value_loss_coef=0.25,
+        source_unroll_steps=unroll_steps,
+        critic_warmup_iterations=critic_warmup,
+        actor_kl_anchor_weight=kl_weight,
+    )
+    return obs, alg
+
+
+def _rollout_once(obs, alg, steps):
+    num_envs = obs.batch_size[0]
+    for _ in range(steps):
+        alg.act(obs)
+        dones = torch.zeros(num_envs, dtype=torch.bool)
+        alg.process_env_step(obs, torch.ones(num_envs), dones, {})
+    alg.compute_returns(obs)
+    return alg.update()
+
+
+def test_critic_warmup_freezes_actor_then_unfreezes():
+    torch.manual_seed(7)
+    obs, alg = _make_source_ppo(critic_warmup=2)
+    init_actor = torch.nn.utils.parameters_to_vector(
+        alg.actor.parameters()
+    ).detach().clone()
+    init_critic = torch.nn.utils.parameters_to_vector(
+        alg.critic.parameters()
+    ).detach().clone()
+    r1 = _rollout_once(obs, alg, 4)
+    assert r1["critic_warmup"] == 1.0
+    assert torch.equal(
+        init_actor,
+        torch.nn.utils.parameters_to_vector(alg.actor.parameters()),
+    )
+    assert not torch.equal(
+        init_critic,
+        torch.nn.utils.parameters_to_vector(alg.critic.parameters()),
+    )
+    r2 = _rollout_once(obs, alg, 4)
+    assert r2["critic_warmup"] == 1.0
+    assert torch.equal(
+        init_actor,
+        torch.nn.utils.parameters_to_vector(alg.actor.parameters()),
+    )
+    r3 = _rollout_once(obs, alg, 4)
+    assert r3["critic_warmup"] == 0.0
+    assert not torch.equal(
+        init_actor,
+        torch.nn.utils.parameters_to_vector(alg.actor.parameters()),
+    )
+
+
+def test_actor_kl_anchor_penalizes_drift_from_reference():
+    import copy
+
+    torch.manual_seed(11)
+    obs, alg = _make_source_ppo(kl_weight=0.5)
+    anchor = copy.deepcopy(alg.actor)
+    alg.set_anchor_actor(anchor)
+    logits = alg.actor.mlp(alg.actor.get_latent(obs))
+    assert alg._actor_kl_anchor(obs, logits).item() == pytest.approx(0.0, abs=1e-6)
+    with torch.no_grad():
+        for p in alg.actor.parameters():
+            p.add_(0.25)
+    perturbed = alg.actor.mlp(alg.actor.get_latent(obs))
+    assert alg._actor_kl_anchor(obs, perturbed).item() > 0.01
+    res = _rollout_once(obs, alg, 4)
+    assert res["actor_kl_anchor"] > 0.0
+    assert all(np.isfinite(v) for v in res.values())
+
+
+def test_source_ppo_long_horizon_unroll_shapes():
+    torch.manual_seed(13)
+    obs, alg = _make_source_ppo(
+        num_envs=4, rollout_steps=160, unroll_steps=80, mini_batches=4
+    )
+    res = _rollout_once(obs, alg, 160)
+    assert all(np.isfinite(v) for v in res.values())
+    assert alg.last_batch_shapes == [(80, 2)] * 8
+
+
+def test_train_specialist_warmstart_actor_critic_and_warmup(tmp_path):
+    from embodied_learning.algorithms.ppo import PpoConfig, train_specialist
+
+    class TinySourceEnv:
+        num_envs, num_actions, max_episode_length = 4, 2, 10
+        device, cfg = "cpu", {}
+        schema = {
+            "body_sites": ["root"],
+            "joint_names": ["a", "b"],
+            "action_scale": [1.0, 1.0],
+            "scene_hash": "test",
+            "optimization_profile": "brax_0_12_3_v1",
+            "action_transform": "latent_tanh_v1",
+            "policy_activation": "swish",
+        }
+        scene_ids = torch.zeros(4, dtype=torch.long)
+        episode_length_buf = torch.zeros(4, dtype=torch.long)
+
+        def get_observations(self):
+            return TensorDict(
+                {
+                    "actor": torch.arange(12, dtype=torch.float32).reshape(4, 3),
+                    "critic": torch.arange(16, dtype=torch.float32).reshape(4, 4),
+                },
+                batch_size=[4],
+            )
+
+        def step(self, actions):
+            return (
+                self.get_observations(),
+                -actions.square().sum(1),
+                torch.zeros(4, dtype=torch.long),
+                {},
+            )
+
+    env = TinySourceEnv()
+    parent_cfg = PpoConfig(
+        iterations=1,
+        rollout_steps=8,
+        source_unroll_steps=4,
+        hidden_dims=(8,),
+        critic_hidden_dims=(12,),
+        normalization=False,
+        gamma=0.97,
+        epochs=1,
+        mini_batches=2,
+        learning_rate=0.0003,
+        optimization_profile="brax_0_12_3_v1",
+    )
+    parent_ckpt = train_specialist(env, parent_cfg, tmp_path / "parent")
+    parent_saved = torch.load(parent_ckpt, weights_only=False)
+    child_cfg = PpoConfig(
+        iterations=2,
+        rollout_steps=8,
+        source_unroll_steps=4,
+        hidden_dims=(8,),
+        critic_hidden_dims=(12,),
+        normalization=False,
+        gamma=0.97,
+        epochs=1,
+        mini_batches=2,
+        learning_rate=0.0003,
+        optimization_profile="brax_0_12_3_v1",
+        critic_warmup_iterations=2,
+        actor_kl_anchor_weight=0.01,
+    )
+    child_ckpt = train_specialist(
+        env,
+        child_cfg,
+        tmp_path / "child",
+        warmstart_actor_critic=parent_ckpt,
+    )
+    child_saved = torch.load(child_ckpt, weights_only=False)
+    assert child_saved["warmstart"]["actor_restored"] is True
+    assert child_saved["warmstart"]["critic_restored"] is True
+    assert child_saved["warmstart"]["optimizer_restored"] is False
+    assert child_saved["parameter_delta"] == 0.0
+    assert torch.equal(
+        parent_saved["actor_state_dict"]["mlp.0.weight"],
+        child_saved["actor_state_dict"]["mlp.0.weight"],
+    )
+    assert not torch.equal(
+        parent_saved["critic_state_dict"]["mlp.0.weight"],
+        child_saved["critic_state_dict"]["mlp.0.weight"],
+    )
