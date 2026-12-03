@@ -62,6 +62,10 @@ TRAIN_SEED_BANDS = (
 DEV_SEED_BANDS = ((3, 0.095), (4, 0.12))
 BLIND_SEED_BANDS = ((3, 0.10), (4, 0.12))
 SPLIT_SEEDS = {"train": 462187, "dev": 910374, "blind": (20261231, 20261232)}
+BLIND_V2_SEEDS = (20261241, 20261242)
+TRAIN_V2_3BAR_SEED = 462200
+TRAIN_V2_4BAR_SEED = 462201
+TRAIN_V2_4BAR_HEIGHTS = (0.12, 0.12, 0.12, 0.12, 0.125, 0.12, 0.115, 0.12)
 FLAGS = (
     "fall",
     "physical_collision",
@@ -103,6 +107,49 @@ def _make_hurdle_case(
             y,
             0.0,
             float(rng.uniform(0.14, 0.23)),
+            float(rng.uniform(1.40, 1.78)),
+            max(0.055, height - 0.018 * ((i + 1) % 3))
+            if i != count - 2
+            else height,
+        )
+        for i, x in enumerate(positions)
+    ]
+    return dict(
+        id=case_id,
+        family="bars",
+        start=[-2.40, y],
+        goal=[2.38, y],
+        boxes=bars,
+    )
+
+
+def _make_spaced_hurdle_case(
+    case_id: str,
+    count: int,
+    height: float,
+    rng: np.random.Generator,
+    *,
+    min_gap: float = 0.64,
+) -> dict:
+    positions = np.sort(
+        np.linspace(-1.20, 1.23, count) + rng.uniform(-0.22, 0.22, count)
+    )
+    for idx in range(1, count):
+        if positions[idx] - positions[idx - 1] < min_gap:
+            positions[idx] = positions[idx - 1] + min_gap
+    if positions[-1] > 1.50:
+        positions = positions - (positions[-1] - 1.50)
+    if positions[0] < -1.50:
+        positions = positions + (-1.50 - positions[0])
+    y = float(rng.uniform(-0.09, 0.09))
+    bars = [
+        _box(
+            f"bar_{i}",
+            "bar",
+            float(x),
+            y,
+            0.0,
+            float(rng.uniform(0.15, 0.23)),
             float(rng.uniform(1.40, 1.78)),
             max(0.055, height - 0.018 * ((i + 1) % 3))
             if i != count - 2
@@ -194,6 +241,81 @@ def build_split_cases(split: str) -> list[dict]:
         cases.append(_make_corridor_anchor("blind_anchor_flat"))
         cases.append(
             _make_corridor_anchor("blind_anchor_roof_135", roof_height=1.35)
+        )
+        return cases
+    if split == "train_v2":
+        rng_3 = np.random.default_rng(TRAIN_V2_3BAR_SEED)
+        rng_4 = np.random.default_rng(TRAIN_V2_4BAR_SEED)
+        cases = [
+            _make_hurdle_case("train_v2_3bar_0", 3, 0.095, rng_3),
+            _make_hurdle_case("train_v2_3bar_1", 3, 0.105, rng_3),
+        ]
+        for idx, h in enumerate(TRAIN_V2_4BAR_HEIGHTS):
+            cases.append(
+                _make_spaced_hurdle_case(f"train_v2_4bar_{idx}", 4, h, rng_4)
+            )
+        for idx, (x0, x1) in enumerate(((-0.50, 0.18), (-0.60, 0.25))):
+            cases.append(
+                dict(
+                    id=f"train_v2_approach_{idx}",
+                    family="bars",
+                    start=[-2.40, 0.0],
+                    goal=[2.38, 0.0],
+                    boxes=[
+                        _box("bar_0", "bar", x0, 0.0, 0.0, 0.19, 1.60, 0.085),
+                        _box("bar_1", "bar", x1, 0.0, 0.0, 0.21, 1.60, 0.120),
+                    ],
+                )
+            )
+        cases.append(_make_corridor_anchor("train_v2_anchor_flat_0"))
+        cases.append(_make_corridor_anchor("train_v2_anchor_flat_1"))
+        cases.append(
+            _make_corridor_anchor("train_v2_anchor_roof_135_0", roof_height=1.35)
+        )
+        cases.append(
+            _make_corridor_anchor("train_v2_anchor_roof_135_1", roof_height=1.35)
+        )
+        return cases
+    if split == "dev_v2":
+        rng = np.random.default_rng(SPLIT_SEEDS["dev"])
+        cases = [
+            _make_hurdle_case(f"dev_bars_{i}", count, height, rng)
+            for i, (count, height) in enumerate(DEV_SEED_BANDS)
+        ]
+        tight_specs = (
+            (-1.20, 0.20, 0.102),
+            (-0.35, 0.19, 0.084),
+            (0.33, 0.21, 0.120),
+            (1.15, 0.20, 0.102),
+        )
+        cases.append(
+            dict(
+                id="dev_bars_2",
+                family="bars",
+                start=[-2.40, 0.02],
+                goal=[2.38, 0.02],
+                boxes=[
+                    _box(f"bar_{i}", "bar", x, 0.02, 0.0, l_m, 1.55, h_m)
+                    for i, (x, l_m, h_m) in enumerate(tight_specs)
+                ],
+            )
+        )
+        cases.append(_make_corridor_anchor("dev_anchor_flat"))
+        cases.append(_make_corridor_anchor("dev_anchor_roof_135", roof_height=1.35))
+        return cases
+    if split == "blind_v2":
+        cases = []
+        for bank_idx, seed in enumerate(BLIND_V2_SEEDS):
+            rng = np.random.default_rng(seed)
+            for band_idx, (count, height) in enumerate(BLIND_SEED_BANDS):
+                cases.append(
+                    _make_hurdle_case(
+                        f"blind_v2_{bank_idx}_bars_{band_idx}", count, height, rng
+                    )
+                )
+        cases.append(_make_corridor_anchor("blind_v2_anchor_flat"))
+        cases.append(
+            _make_corridor_anchor("blind_v2_anchor_roof_135", roof_height=1.35)
         )
         return cases
     raise ValueError(f"Unknown split: {split}")
@@ -542,7 +664,8 @@ def make_train_ppo_config(
 def run_train_or_smoke(args, *, is_smoke: bool) -> None:
     parent = args.parent.resolve()
     assert sha256(parent) == PARENT_SHA256
-    root, cases = prepare_split_assets(args.archive, args.output, "train")
+    split = "train_v2" if args.bank_version == "v2" else "train"
+    root, cases = prepare_split_assets(args.archive, args.output, split)
     num_envs = args.smoke_envs if is_smoke else args.num_envs
     updates = 10 if is_smoke else args.updates
     warmup = 5 if is_smoke else args.critic_warmup
@@ -632,11 +755,20 @@ def _load_policy_checked(ckpt: Path, env, protocol: dict, device: str):
     expected = build_contract(env, ppo_config(protocol, 1)).to_dict()
     old = copy.deepcopy(saved["field_contract"])
     old["schema"]["scene_names"] = expected["schema"]["scene_names"]
+    exp_name = saved["curriculum"]["experiment"]
+    allowed = {
+        protocol["experiment"],
+        "train",
+        "train_v2",
+        env.curriculum_metadata["experiment"],
+    }
+    if exp_name not in allowed:
+        raise ValueError(f"Unexpected curriculum experiment: {exp_name}")
     validate_transfer(
         old,
         expected,
         saved["curriculum"],
-        dict(env.curriculum_metadata, stage=20, experiment=protocol["experiment"]),
+        dict(env.curriculum_metadata, stage=20, experiment=exp_name),
         evaluation=True,
     )
     return load_teacher(
@@ -808,7 +940,7 @@ def run_paired_eval(args, *, split: str) -> None:
             arms.append((path.stem, path))
     else:
         train_dir = args.output / "train"
-        for name in ("model_40.pt", "model_60.pt", "latest.pt"):
+        for name in ("model_40.pt", "model_60.pt", "model_80.pt", "latest.pt"):
             cand = train_dir / name
             if cand.exists():
                 arms.append((cand.stem, cand))
@@ -896,8 +1028,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--stage",
-        choices=("prepare", "smoke", "train", "eval-dev", "eval-blind"),
+        choices=(
+            "prepare",
+            "smoke",
+            "train",
+            "eval-dev",
+            "eval-blind",
+            "eval-blind-v2",
+        ),
         required=True,
+    )
+    parser.add_argument(
+        "--bank-version",
+        choices=("v1", "v2"),
+        default="v1",
     )
     parser.add_argument(
         "--archive",
@@ -940,7 +1084,12 @@ def main() -> None:
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.stage == "prepare":
-        for split in ("train", "dev", "blind"):
+        splits = (
+            ("train_v2", "dev_v2", "blind", "blind_v2")
+            if args.bank_version == "v2"
+            else ("train", "dev", "blind")
+        )
+        for split in splits:
             root, cases = prepare_split_assets(args.archive, args.output, split)
             print(f"[prepare] {split}: {len(cases)} scenes -> {root}", flush=True)
     elif args.stage == "smoke":
@@ -948,9 +1097,13 @@ def main() -> None:
     elif args.stage == "train":
         run_train_or_smoke(args, is_smoke=False)
     elif args.stage == "eval-dev":
-        run_paired_eval(args, split="dev")
-    else:
+        run_paired_eval(
+            args, split="dev_v2" if args.bank_version == "v2" else "dev"
+        )
+    elif args.stage == "eval-blind":
         run_paired_eval(args, split="blind")
+    else:
+        run_paired_eval(args, split="blind_v2")
 
 
 if __name__ == "__main__":

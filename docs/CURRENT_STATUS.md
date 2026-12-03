@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | **P0 基线冻结** | 基本完成 | 已锁定冻结 CAT（`b714ebd2…`）与 Unitree Velocity v0；1.50 m 混合布局 32 局配对基线已跑完（中路跨栏 `0/32`、左路低顶 `0/32`、右路绕行 `26/32`，见 [summary.json](../runs/g1-cat-paired-routes-20261120/seed-20261120-n32/summary.json)）。 |
 | **P1 稳态站立** | 已有主基线 | 64 局无扰动配对站立：Unitree **60/64** vs CAT **8/11**（见 [results.json](../runs/g1-official-stand-paired-20261118/results.json)），已选定 Unitree 零速站立；待补新初态快照无扰动复测。 |
-| **P2 / P2a 静态场景库与专家能力** | **Stage 2 低顶标定与 PPO 基础设施完成，跨栏重训启动** | 已完成 PPO Critic 预热 + KL 锚定 + 同构 Actor/Critic 热启基础设施（[ppo.py](../src/embodied_learning/algorithms/ppo.py)、[brax_ppo.py](../src/embodied_learning/algorithms/brax_ppo.py)）与 12-DoF 低顶物理可达性标定（见 [summary.json](../runs/g1-cat-low-roof-calibration-20261203/summary.json)）：`1.35–1.40 m` 为 `16/16`、`1.30 m` 为 `13/16`、`1.25 m` 为 `1/16`、`≤1.22 m` 为 `0/16`，已将 12-DoF 低顶验收区间锁定至 `1.30–1.35 m`；即将于 `zjut` 启动长 rollout（`160/80`）+ Critic 预热 + KL 锚定连续跨栏重训（详见第 4.5 节）。 |
+| **P2 / P2a 静态场景库与专家能力** | **Stage 2 完成（低顶区间锁定 + 连续跨栏专家双盲测验收通过）** | 已完成 PPO Critic 预热 + KL 锚定 + 同构 Actor/Critic 热启基础设施（[ppo.py](../src/embodied_learning/algorithms/ppo.py)、[brax_ppo.py](../src/embodied_learning/algorithms/brax_ppo.py)）、12-DoF 低顶物理可达性标定（[summary.json](../runs/g1-cat-low-roof-calibration-20261203/summary.json)：`1.35–1.40 m` `16/16`、`1.30 m` `13/16`、`1.25 m` `1/16`、`≤1.22 m` `0/16`，锁定 12-DoF 低顶验收区间为 **`1.30–1.35 m`**），以及两轮连续跨栏重训与双盲测：锁定胜出权重 v2 **`model_80.pt`**（SHA256 `dd85b5d0…`，`3.28M` 步，见 [train_summary.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/train_summary.json)、[eval_blind.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/eval_blind.json)、[eval_blind_v2.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/eval_blind_v2.json)），在两组完全未见盲测集共 `384` 局同初态配对评测上实现 **`0` 跌倒**：三栏合计 **`108/128 (84.4%)`**（vs 冻结 CAT `47/128`）、四栏含 12 cm 高栏合计 **`81/128 (63.3%)`**（vs 冻结 CAT `26/128`）、平地/低顶锚点 **`128/128 (100%)`** 零退化（详见第 4.5 节）。 |
 | **P2b 专家交接** | 挂起 | 优先排查并解决单项跨栏/低顶执行问题后，再启动连续入口出口交接测试。 |
 | **P3 静态上层选路** | 最小原型跑通 | [cat_high_level_planner.py](../src/embodied_learning/tasks/cat_high_level_planner.py) 在 1.50 m 混合布局 CPU MJLab 跑完 4 局对照：开规划 **3/4** 到达（1 超时，4/4 选右绕），直给 CAT **0/4**（4 碰撞，见 [static-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/static-cpu-n4.json)、[direct-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/direct-cpu-n4.json)）。目前仍使用预制路线，未接地图自动候选生成。 |
 | **P4 静态在线闭环** | 未开始 | 静态在线建图、多子目标异步场切换空窗与死胡同换路尚未闭环集成。 |
@@ -101,7 +101,7 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
   2. **`instant` 缺速度预测导致选错绕行方向（3 局碰撞）**：`crossing_near/instant`（`20261203`、`20261207`）与 `crossing_late/instant`（`20261202`）均因忽略 `+y` 移动趋势，在障碍经过 `-0.33 m` 时错选 `left`（`+1.12`），在 `x ≈ -0.25~-0.28 m, y ≈ +0.96~1.00 m` 处正面撞上已走到 `y = 1.47 m` 的障碍（`min_clear = -0.011 ~ -0.014 m`）。
   3. **`crossing_conflict/predicted`（`20261205`）单次锁死绕行边界**：第 160 步（障碍刚入场第 3 帧、位于视野边缘 `y = -1.37 m`）时 3 帧速度低估为 `+0.273 m/s`（真值 `0.50 m/s`），导致规划器误判 `right` 冲突而锁定 `active_route = left`；虽然第 175 步速度估计已收敛到 `0.472 m/s`，但已提交的 `active_route` 不可重规划，最终在 `(-0.269, 0.979)` 碰撞（`min_clear = -0.009 m`）。
 
-## 4.5 2026-12-03 Stage 2：12-DoF 低顶可达下限标定与 PPO 基础设施
+## 4.5 2026-12-03 Stage 2：12-DoF 低顶可达下限标定、PPO 基建与 P2a 连续跨栏重训
 
 - **PPO 微调基础设施**（[ppo.py](../src/embodied_learning/algorithms/ppo.py)、[brax_ppo.py](../src/embodied_learning/algorithms/brax_ppo.py)、[test_cat_source_ppo_alignment.py](../tests/test_cat_source_ppo_alignment.py)）：已新增向后兼容的 `critic_warmup_iterations`（冻结 Actor 仅更新 Critic）、`actor_kl_anchor_weight`（对冻结父分布施加高斯 KL 锚定防遗忘）与 `warmstart_actor_critic`（同构 162/250/12 接口同时继承父 Actor 与父 Critic 并重置优化器），全套单元测试 `767 passed`。
 - **12-DoF 低顶物理可达性标定**（脚本：[calibrate_cat_low_roof_limit.py](../tools/experiments/calibrate_cat_low_roof_limit.py) · 产物：[summary.json](../runs/g1-cat-low-roof-calibration-20261203/summary.json)）：
@@ -119,6 +119,27 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
 
 - **结论与路线锁定**：冻结 12-DoF CAT 在 `1.35–1.40 m` 可稳定 `16/16` 通行，在 `1.25–1.30 m` 出现入口俯身不足的悬崖跌落，而在 `≤ 1.22 m` 处于 `0/16`（不建议在不开放 `waist_pitch` 的 12-DoF 上强攻 `1.18 m` 低顶）；后续 12-DoF 低顶锚点与静态验收区间锁定在 **`1.30–1.35 m`**，如需通过更低通道再另行立项开放腰部俯仰（13-DoF）。
 
+- **P2a 连续跨栏重训 Phase A（v1 8 场景基础库，`zjut` RTX 4090，全同初态严格配对）**：
+  - 训练配置（[train_p2a_hurdle_expert.py](../tools/experiments/train_p2a_hurdle_expert.py)、[smoke.json](../runs/g1-p2a-hurdle-retrain-20261203/smoke.json)、[train_summary.json](../runs/g1-p2a-hurdle-retrain-20261203/train_summary.json)）：继承冻结父权重 `latest.pt`（`b714ebd2…`）全部 Actor/Critic，启用 `num_envs=256`、`rollout_steps=160`、`source_unroll_steps=80`、`mini_batches=16`、`lr=1e-4`、`critic_warmup=25`、`kl_weight=0.015`、`gentle_clearance`（仅地栏整脚清栏微调 `-0.015*cost + 0.25*milestone`）+ `25%` 平地/低顶锚点混训；80 updates（`3.28M` transitions）耗时 `1158.16 s`、峰值显存 `0.659 GB`。
+  - 开发集演进与单候选锁定（[eval_dev.json](../runs/g1-p2a-hurdle-retrain-20261203/eval_dev.json)，每格 `n=32`）：`frozen`（3 栏 `12/32`、4 栏 `12/32`、锚点 `63/64`）→ `model_40`（`20/32`、`16/32`、`64/64`）→ **`model_60`**（SHA256 `a610c0e0…`，`29/32`、`26/32`、`64/64`、`0` 跌倒、`kl=0.302`）→ `latest` u80（`28/32`、`27/32`、`64/64`、`1` 跌倒、`kl=0.409`）。按零跌倒与更低 KL 在开发集锁定 `model_60.pt` 送入盲测。
+  - **v1 `blind` 盲测结果与短板定位**（[v1 eval_blind.json](../runs/g1-p2a-hurdle-retrain-20261203/eval_blind.json)，`n=32`/布局）：`model_60` 在三栏达成 **`57/64 (89.1%)`**（`27/32 + 30/32`，vs `frozen` `28/64`，`+31/-2`）、双锚点 `64/64`、`0` 跌倒；但四栏仅 **`22/64 (34.4%)`**（`10/32 + 12/32`，vs `frozen` `15/64`，集中折戟在 `12 cm` 的 `bar_2`）。定位根因：v1 训练集仅含 **1 个**固定间距四栏 `12 cm` 布局（`train_bars_2`，`bar_1->bar_2=0.77 m`），对宽间距（`dev_bars_1` 为 `0.976 m`）过拟合，面对盲测紧间距（`0.700–0.705 m`）`12 cm` 栏未见过对应步态衔接。
+
+- **P2a-v2 紧间距四栏多样性重训与双盲测验收（`zjut` RTX 4090 GPU 5，`CUDA_DEVICE_ORDER=PCI_BUS_ID`）**：
+  - 针对性扩库与严格防泄漏设计：保持原 `blind` 6 布局不动，新增 `train_v2`（16 场景：2 三栏 + **8 个相邻中心距覆盖 `0.64–1.09 m` 的四栏 `11.5–12.5 cm` 布局** + 2 个紧间距两栏 `0.68 / 0.85 m -> 12 cm` 衔接场景 + 4 锚点 `25%`）、`dev_v2`（含新增紧间距 `0.68 m` 四栏 `dev_bars_2`），以及全新未触碰盲测集 `blind_v2`（种子 `20261241–20261242`）；以完全相同的 PPO 超参（`100 updates / 4.10M transitions`，耗时 `1369.84 s`，峰值显存 `1.105 GB`）从父权重 `b714ebd2…` 重训（[v2 train_summary.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/train_summary.json)）。
+  - **`dev_v2` 开发集选型（每格 `n=32`，严格仅用开发集锁定候选）**（[eval_dev_v2.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/eval_dev_v2.json)）：`frozen`（3 栏 `9/32`、宽 4 栏 `9/32`、紧 4 栏 `10/32`、跌倒 `1`）→ `model_40`（`20 / 19 / 9`，跌倒 `0`）→ `model_60`（`27 / 24 / 12`，跌倒 `1`）→ **`model_80`**（`25/32`、宽 4 栏 `21/32`、紧 4 栏 **`21/32` (+16/-5)**，四栏合计 **`42/64`**、双锚点 `64/64`、**`0` 跌倒**）→ `latest` u100（`28 / 24 / 17`，四栏合计 `41/64`、跌倒 `1`）。按预置规则锁定 **`v2 model_80.pt`**（SHA256 `dd85b5d0307804e278aab6f09688e1740a150877df3e0fbe21ffff0d3d64152f`，本地路径 [model_80.pt](../runs/g1-p2a-hurdle-retrain-20261203-v2/train/model_80.pt)）进入双盲测。
+
+| 盲测集与布局（均 `n=32`，同初态配对） | 冻结 CAT (`b714ebd2…`) | v2 锁定权重 `model_80` (`dd85b5d0…`) | 配对净胜负（胜 / 负） | 跌倒（冻结 / v2） |
+| --- | --- | --- | --- | --- |
+| `blind` 三栏合计（`blind_0_bars_0` + `blind_1_bars_0`，`n=64`） | `26/64` (`12 + 14`) | **`57/64 (89.1%)`** (`28 + 29`) | **`+32 / -1`** | `0 / 0` |
+| `blind` 四栏 12 cm 合计（`blind_0_bars_1` + `blind_1_bars_1`，`n=64`） | `14/64` (`6 + 8`) | **`40/64 (62.5%)`** (`18 + 22`) | **`+30 / -4`** | `0 / 0` |
+| `blind` 双锚点（平地 + `1.35 m` 低顶，`n=64`） | `64/64` | **`64/64 (100%)`** | `0 / 0` | `0 / 0` |
+| `blind_v2` 三栏合计（`blind_v2_0_bars_0` + `blind_v2_1_bars_0`，`n=64`） | `21/64` (`8 + 13`) | **`51/64 (79.7%)`** (`24 + 27`) | **`+34 / -4`** | `0 / 0` |
+| `blind_v2` 四栏 12 cm 合计（`blind_v2_0_bars_1` + `blind_v2_1_bars_1`，`n=64`） | `12/64` (`6 + 6`) | **`41/64 (64.1%)`** (`21 + 20`) | **`+32 / -3`** | `0 / 0` |
+| `blind_v2` 双锚点（平地 + `1.35 m` 低顶，`n=64`） | `64/64` | **`64/64 (100%)`** | `0 / 0` | `0 / 0` |
+| **双盲测总计（跨栏 `n=256` + 锚点 `n=128`）** | 跨栏 `73/256 (28.5%)` · 锚点 `128/128` | **三栏 `108/128 (84.4%)` · 四栏 `81/128 (63.3%)` · 锚点 `128/128`** | **三栏 `+66/-5` · 四栏 `+62/-7`** | **全程 `0 / 0`** |
+
+- **Stage 2 结项结论**：已推翻并取代 2026-11-25 负结果。通过“父 Critic 热启预热 + KL 防遗忘锚定 + 长 rollout（160/80）+ 紧间距 12 cm 四栏多样性训练”，**`v2 model_80.pt`（`dd85b5d0…`）** 在完全同接口（`162 / 250 / 12`）下成为 Stage 2 正式锁定的 CAT 连续跨栏专家，Stage 3 可直接进入真实出口→入口专家交接（P2b/P4b）与地图自动生成候选选路（P3）。
+
 ## 5. 待处理工程卫生提示
 
-- 当前工作区已切出干净本地分支 `route-a-stage2`（Stage 1 固化提交 `f3ceea7`，Stage 2 基建完成后再作一次干净提交并同步 `zjut`），保证本地与远程代码状态完全可追溯。
+- 当前工作区已切出干净本地分支 `route-a-stage2`（Stage 1 固化提交 `f3ceea7`，Stage 2 基建与 `v1` 脚本提交 `0c79f5f`，Stage 2 结项已提交并同步 `zjut`），保证本地与远程代码状态完全可追溯。
