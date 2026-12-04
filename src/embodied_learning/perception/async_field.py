@@ -26,8 +26,18 @@ class AsyncFieldMap(OnlineFieldMap):
     start() may wait for process initialization, never update()/poll()/sample().
     """
 
-    def __init__(self, mapper, *, max_rays, worker_device=None, **kwargs):
-        super().__init__(mapper, **kwargs)
+    def __init__(
+        self,
+        mapper,
+        *,
+        max_rays,
+        worker_device=None,
+        source_interpolation: str = "legacy_xz",
+        **kwargs,
+    ):
+        super().__init__(
+            mapper, source_interpolation=source_interpolation, **kwargs
+        )
         if type(max_rays) is not int or max_rays < 1:
             raise ValueError("max_rays must be a positive integer.")
         self.max_rays = max_rays
@@ -37,6 +47,11 @@ class AsyncFieldMap(OnlineFieldMap):
         self._closed = False
         self._epochs = np.zeros(mapper.num_envs, dtype=np.int64)
         self._goal_versions = self._epochs.copy()
+        self._active_goal_versions = self._epochs.copy()
+        self._goal_switch_started = np.full(
+            mapper.num_envs, -np.inf, dtype=np.float64
+        )
+        self.goal_switch_swap_ms: list[float] = []
         self._submitted = self._seen = self._published = self._dropped = 0
         self._counts = np.zeros((mapper.num_envs, 2), dtype=np.int64)
         self.last_update_seconds = 0.0
@@ -66,6 +81,7 @@ class AsyncFieldMap(OnlineFieldMap):
                 max_age=self.max_age,
                 preprocess=self.preprocess,
                 field_backend=self.field_backend,
+                double_buffer_goal_switch=self.double_buffer_goal_switch,
             ),
         )
 
@@ -132,10 +148,15 @@ class AsyncFieldMap(OnlineFieldMap):
         ):
             raise ValueError("Rays must match batch/device/float32 and capacity.")
         changed = (goals != self._goals).any(-1)
+        switched = changed & (~torch.isnan(self._goals).any(-1))
         for i in torch.nonzero(changed, as_tuple=True)[0].cpu().tolist():
             self._goal_versions[i] += 1
-            self._fields[i] = None
-            self.errors[i] = "Goal changed; waiting for worker."
+            if bool(switched[i]):
+                self.goal_switch_count[i] += 1
+                self._goal_switch_started[i] = time.monotonic()
+            if not self.double_buffer_goal_switch:
+                self._fields[i] = None
+                self.errors[i] = "Goal changed; waiting for worker."
         self._goals.copy_(goals)
         self.time = timestamp
         if not due.any():
@@ -190,11 +211,19 @@ class AsyncFieldMap(OnlineFieldMap):
                         "out_counts",
                         "out_errors",
                         "out_has_field",
+                        "out_goal_version",
                     )
                 }
                 if meta["out_has_field"]:
                     meta.update(
-                        {k: a[k][i].copy() for k in (*FIELD_ARRAYS, "out_coverage")}
+                        {
+                            k: a[k][i].copy()
+                            for k in (
+                                *FIELD_ARRAYS,
+                                "out_coverage",
+                                "out_raw_occupied",
+                            )
+                        }
                     )
                 copies[int(i)] = meta
             self.last_update_seconds = float(a["out_seconds"][0])
@@ -217,6 +246,23 @@ class AsyncFieldMap(OnlineFieldMap):
                 self._known[i] = torch.from_numpy(data["out_coverage"]).to(
                     self.mapper.device
                 )
+                self._raw_occupied[i] = torch.from_numpy(
+                    data["out_raw_occupied"]
+                ).to(self.mapper.device)
+            else:
+                self._raw_occupied[i] = None
+            gv = int(data["out_goal_version"])
+            if gv > self._active_goal_versions[i]:
+                if self._goal_switch_started[i] > 0:
+                    self.goal_switch_swap_ms.append(
+                        round(
+                            (time.monotonic() - self._goal_switch_started[i])
+                            * 1000.0,
+                            2,
+                        )
+                    )
+                    self._goal_switch_started[i] = -np.inf
+                self._active_goal_versions[i] = gv
             self._fields[i] = field
             self._stamp[i] = float(data["out_stamp"])
             self.versions[i] = int(data["out_versions"])
@@ -233,6 +279,10 @@ class AsyncFieldMap(OnlineFieldMap):
         selected = ids.cpu().numpy()
         self._epochs[selected] += 1
         self._counts[selected] = 0
+        self._active_goal_versions[selected] = 0
+        self._goal_switch_started[selected] = -np.inf
+        if env_ids is None:
+            self.goal_switch_swap_ms.clear()
 
     def map_counts(self):
         return self._counts[:, 0].tolist(), self._counts[:, 1].tolist()
@@ -246,6 +296,14 @@ class AsyncFieldMap(OnlineFieldMap):
             build_counts=self.build_counts.cpu().tolist(),
             errors=list(self.errors),
             last_update_seconds=self.last_update_seconds,
+            double_buffer_goal_switch=self.double_buffer_goal_switch,
+            goal_switch_count=self.goal_switch_count.cpu().tolist(),
+            goal_switch_blackout_steps=(
+                self.goal_switch_blackout_steps.cpu().tolist()
+            ),
+            active_goal_versions=self._active_goal_versions.tolist(),
+            goal_versions=self._goal_versions.tolist(),
+            goal_switch_swap_ms=list(self.goal_switch_swap_ms),
         )
 
     def close(self):

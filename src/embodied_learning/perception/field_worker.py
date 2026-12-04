@@ -38,6 +38,7 @@ def layout(batch, shape, max_rays):
         "out_builds": ((batch,), "int64"),
         "out_has_field": ((batch,), "bool"),
         "out_coverage": (grids, "bool"),
+        "out_raw_occupied": (grids, "bool"),
         "out_counts": ((batch, 2), "int64"),
         "out_errors": ((batch, 512), "uint8"),
         "out_seconds": ((1,), "float64"),
@@ -188,6 +189,11 @@ def run_field_worker(name, specs, sync, config):
                             for key in FIELD_ARRAYS
                         },
                         "out_coverage": online._known[i].cpu().numpy(),
+                        "out_raw_occupied": (
+                            online._raw_occupied[i].cpu().numpy()
+                            if online._raw_occupied[i] is not None
+                            else field.occupied.cpu().numpy()
+                        ),
                     }
                 )
             with channel.output_lock:

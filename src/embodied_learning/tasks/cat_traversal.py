@@ -87,12 +87,8 @@ class CatTaskState:
         from embodied_learning.tasks.cat_risk_guidance import validate_schema
 
         self.risk_guidance = validate_schema(risk_guidance)
-        if self.risk_guidance is not None and (
-            task_profile != "cat_source_v1" or getattr(bank, "deployment", False)
-        ):
-            raise ValueError(
-                "Risk guidance pilot requires offline source task fields."
-            )
+        if self.risk_guidance is not None and task_profile != "cat_source_v1":
+            raise ValueError("Risk guidance requires the source task profile.")
         self.risk_alpha = self.risk_alpha_delayed = None
         self.training_speed = None
         self.execution_profile = execution_profile

@@ -68,6 +68,8 @@ class OnlineFieldMap:
         max_age: float = 0.3,
         preprocess: bool = True,
         field_backend: str = "source",
+        double_buffer_goal_switch: bool = False,
+        source_interpolation: str = "legacy_xz",
     ) -> None:
         if not all(math.isfinite(v) and v > 0 for v in (update_period, max_age)):
             raise ValueError(
@@ -75,17 +77,24 @@ class OnlineFieldMap:
             )
         if mapper.dtype != torch.float32:
             raise ValueError("CAT source fields require float32 mapping.")
+        if source_interpolation not in ("legacy_xz", "xyz_weights_v1"):
+            raise ValueError(
+                "source_interpolation must be legacy_xz or xyz_weights_v1."
+            )
         self.mapper = mapper
         self.update_period, self.max_age = update_period, max_age
         self.preprocess = preprocess
         if field_backend not in ("source", "cuda"):
             raise ValueError("field_backend must be source or cuda.")
         self.field_backend = field_backend
+        self.double_buffer_goal_switch = bool(double_buffer_goal_switch)
+        self.source_interpolation = source_interpolation
         self._builder = None
         self.time = -math.inf
         n, device = mapper.num_envs, mapper.device
         self._fields: list[VoxelPotentialField | None] = [None] * n
         self._known: list[Tensor | None] = [None] * n
+        self._raw_occupied: list[Tensor | None] = [None] * n
         self._goals = torch.full((n, 3), torch.nan, device=device)
         self._stamp = torch.full(
             (n,), -torch.inf, dtype=torch.float64, device=device
@@ -93,6 +102,9 @@ class OnlineFieldMap:
         self._attempt = self._stamp.clone()
         self.versions = torch.zeros(n, dtype=torch.long, device=device)
         self.build_counts = torch.zeros_like(self.versions)
+        self.goal_switch_count = torch.zeros_like(self.versions)
+        self.goal_switch_blackout_steps = torch.zeros_like(self.versions)
+        self._last_blackout_ts: list[float] = [-math.inf] * n
         self._cached_occupied: list[Tensor | None] = [None] * n
         self.errors = ["No measurement."] * n
 
@@ -149,9 +161,13 @@ class OnlineFieldMap:
             & (rays.endpoints != rays.origins).any(-1)
         )
         changed = (goals != self._goals).any(-1)
-        for i in torch.nonzero(changed, as_tuple=True)[0].tolist():
-            self._fields[i] = None
-            self.errors[i] = "Goal changed; waiting for a fresh field."
+        switched = changed & (~torch.isnan(self._goals).any(-1))
+        if switched.any():
+            self.goal_switch_count[switched] += 1
+        if not self.double_buffer_goal_switch:
+            for i in torch.nonzero(changed, as_tuple=True)[0].tolist():
+                self._fields[i] = None
+                self.errors[i] = "Goal changed; waiting for a fresh field."
         self._goals.copy_(goals)
         self.time = timestamp
         self._attempt[due] = timestamp
@@ -247,6 +263,7 @@ class OnlineFieldMap:
                 continue
             self._fields[i] = candidate
             self._known[i] = snapshot.known_mask[i].clone()
+            self._raw_occupied[i] = snapshot.occupied[i].clone()
             self._stamp[i] = timestamp
             self.versions[i] += 1
             self.errors[i] = ""
@@ -274,10 +291,21 @@ class OnlineFieldMap:
         self._stamp[ids] = self._attempt[ids] = -torch.inf
         self.versions[ids] = 0
         self.build_counts[ids] = 0
+        self.goal_switch_count[ids] = 0
+        self.goal_switch_blackout_steps[ids] = 0
         for i in ids.tolist():
-            self._fields[i] = self._known[i] = None
+            self._fields[i] = self._known[i] = self._raw_occupied[i] = None
             self._cached_occupied[i] = None
+            self._last_blackout_ts[i] = -math.inf
             self.errors[i] = "No measurement."
+
+    def latest_occupancy(self, slot: int = 0) -> tuple[Tensor, Tensor] | None:
+        """Return (raw_occupied, known_mask) for a slot, if measured."""
+        raw = self._raw_occupied[slot]
+        known = self._known[slot]
+        if raw is None or known is None:
+            return None
+        return raw, known
 
     def map_counts(self):
         snapshot = self.mapper.snapshot()
@@ -304,7 +332,16 @@ class OnlineFieldMap:
         )
         age = timestamp - self._stamp
         for i, field in enumerate(self._fields):
-            if field is None or age[i] > self.max_age:
+            if field is None:
+                if (
+                    int(self.versions[i]) > 0
+                    and int(self.goal_switch_count[i]) > 0
+                    and timestamp != self._last_blackout_ts[i]
+                ):
+                    self.goal_switch_blackout_steps[i] += 1
+                    self._last_blackout_ts[i] = timestamp
+                continue
+            if age[i] > self.max_age:
                 continue
             p = positions[i : i + 1]
             finite = torch.isfinite(p).all(-1)
@@ -312,7 +349,13 @@ class OnlineFieldMap:
             index = (safe - p.new_tensor(field.origin)) / field.voxel_size
             maximum = p.new_tensor(field.sdf.shape) - 1
             valid = finite & (index >= 0).all(-1) & (index <= maximum).all(-1)
-            source = sample_source_field(field, safe)
+            source = sample_source_field(
+                field,
+                safe,
+                correct_weights=(
+                    self.source_interpolation == "xyz_weights_v1"
+                ),
+            )
             for item in fields(FieldSample):
                 dst, src = getattr(result, item.name), getattr(source, item.name)
                 mask = valid[..., None] if src.ndim == 3 else valid

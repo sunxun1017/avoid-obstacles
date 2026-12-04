@@ -548,7 +548,7 @@ def _build_candidate(
         cal = PassageCalibration(
             profile.trials,
             round(profile.trials * eff_rate),
-            path_len / profile.hurdle_speed_m_s,
+            max(path_len / profile.hurdle_speed_m_s, 1e-3),
         )
         passage = Passage(name, "start", "goal", mode, goal_ids, rej is None, cal)
         return GeneratedRouteCandidate(
@@ -613,7 +613,7 @@ def _build_candidate(
         cal = PassageCalibration(
             profile.trials,
             round(profile.trials * rate),
-            path_len / profile.roof_speed_m_s,
+            max(path_len / profile.roof_speed_m_s, 1e-3),
         )
         passage = Passage(name, "start", "goal", mode, goal_ids, rej is None, cal)
         return GeneratedRouteCandidate(
@@ -638,7 +638,7 @@ def _build_candidate(
     cal = PassageCalibration(
         profile.trials,
         round(profile.trials * profile.walk_success_rate),
-        path_len / profile.walk_speed_m_s,
+        max(path_len / profile.walk_speed_m_s, 1e-3),
     )
     passage = Passage(name, "start", "goal", mode, goal_ids, True, cal)
     return GeneratedRouteCandidate(
