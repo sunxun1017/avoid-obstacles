@@ -14,18 +14,18 @@
 3. 静态场景收窄为 4 类核心场景族（连续地栏、物理可达低顶、多路径取舍、走廊动态避障）；P2a 补训禁用 `actor_only` 冷启动 Critic 与 40 步短 rollout。
 4. 先逐项验收专家能力与真实连续交接，每轮分支前写明假设、配对基线与预算；若干预生效而任务指标无改善，按预算止损归档并切换备选方案。
 
-## 2. 里程碑进度总览（截至 2026-12-03）
+## 2. 里程碑进度总览（截至 2026-12-04）
 
 | 阶段 | 状态 | 已验证结果与关键缺口 |
 | --- | --- | --- |
 | **P0 基线冻结** | 基本完成 | 已锁定冻结 CAT（`b714ebd2…`）与 Unitree Velocity v0；1.50 m 混合布局 32 局配对基线已跑完（中路跨栏 `0/32`、左路低顶 `0/32`、右路绕行 `26/32`，见 [summary.json](../runs/g1-cat-paired-routes-20261120/seed-20261120-n32/summary.json)）。 |
 | **P1 稳态站立** | 已有主基线 | 64 局无扰动配对站立：Unitree **60/64** vs CAT **8/11**（见 [results.json](../runs/g1-official-stand-paired-20261118/results.json)），已选定 Unitree 零速站立；待补新初态快照无扰动复测。 |
 | **P2 / P2a 静态场景库与专家能力** | **Stage 2 完成（低顶区间锁定 + 连续跨栏专家双盲测验收通过）** | 已完成 PPO Critic 预热 + KL 锚定 + 同构 Actor/Critic 热启基础设施（[ppo.py](../src/embodied_learning/algorithms/ppo.py)、[brax_ppo.py](../src/embodied_learning/algorithms/brax_ppo.py)）、12-DoF 低顶物理可达性标定（[summary.json](../runs/g1-cat-low-roof-calibration-20261203/summary.json)：`1.35–1.40 m` `16/16`、`1.30 m` `13/16`、`1.25 m` `1/16`、`≤1.22 m` `0/16`，锁定 12-DoF 低顶验收区间为 **`1.30–1.35 m`**），以及两轮连续跨栏重训与双盲测：锁定胜出权重 v2 **`model_80.pt`**（SHA256 `dd85b5d0…`，`3.28M` 步，见 [train_summary.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/train_summary.json)、[eval_blind.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/eval_blind.json)、[eval_blind_v2.json](../runs/g1-p2a-hurdle-retrain-20261203-v2/eval_blind_v2.json)），在两组完全未见盲测集共 `384` 局同初态配对评测上实现 **`0` 跌倒**：三栏合计 **`108/128 (84.4%)`**（vs 冻结 CAT `47/128`）、四栏含 12 cm 高栏合计 **`81/128 (63.3%)`**（vs 冻结 CAT `26/128`）、平地/低顶锚点 **`128/128 (100%)`** 零退化（详见第 4.5 节）。 |
-| **P2b 专家交接** | 挂起 | 优先排查并解决单项跨栏/低顶执行问题后，再启动连续入口出口交接测试。 |
-| **P3 静态上层选路** | 最小原型跑通 | [cat_high_level_planner.py](../src/embodied_learning/tasks/cat_high_level_planner.py) 在 1.50 m 混合布局 CPU MJLab 跑完 4 局对照：开规划 **3/4** 到达（1 超时，4/4 选右绕），直给 CAT **0/4**（4 碰撞，见 [static-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/static-cpu-n4.json)、[direct-cpu-n4.json](../runs/g1-cat-high-level-planner-20261125/direct-cpu-n4.json)）。目前仍使用预制路线，未接地图自动候选生成。 |
-| **P4 静态在线闭环** | 未开始 | 静态在线建图、多子目标异步场切换空窗与死胡同换路尚未闭环集成。 |
+| **P2b 专家交接** | **Stage 3 完成（双向交接闭环全通）** | 已实现对称 29-DoF 状态同步与目标/PD 平滑混合交接器（[cat_expert_handoff.py](../src/embodied_learning/policies/cat_expert_handoff.py)）；`zjut` RTX 4090 真实入口→出口 32 局配对评测中，`smooth (blend=10)` 在 `hurdle_full_chain` 达成 **`32/32`**（vs `direct` `30/32`，跳转幅度中位数由 `0.4786` 降至 `0.3301 rad`）、`low_roof_full_chain` 达成 **`32/32`**、全程 **`0` 跌倒**（见 [p2b/p4b summary.json](../runs/g1-p2b-p4b-handoffs-20261203/summary.json)，第 4.6 节）。 |
+| **P3 静态上层选路** | **Stage 3 完成（3D 占栅格自动选路 + 多专家闭环验证通过）** | 已实现纯地图 3D 占栅格自动候选提取与中轴/净空校准规划器（[cat_static_route_generator.py](../src/embodied_learning/tasks/cat_static_route_generator.py)）；4 类未硬编码场景最大规划延时 **`P95 = 34.39 ms`**（`< 50 ms`），`4/4` 选路与预期一致，`384` 局 RTX 4090 同初态闭环配对中 `planned_multi_expert` 取得 **`123/128 (96.1%)`** 12 s 安全全链路到达且 **`0` 跌倒**（vs `direct_goal_cat` `31/128`、`geometric_shortest` `40/128`），并同步实测标定 CAT v2 在 `1.50 m` 窄通道存在 OOD 边界（详见 [p3 summary.json](../runs/g1-p3-static-routing-20261203/summary.json) 与第 4.6 节）。 |
+| **P4 静态在线闭环** | 下一阶段（Stage 4） | 静态在线建图、多子目标双缓冲异步场切换（消除切换空窗）与死胡同换路集成。 |
 | **P4a 走廊动态避障** | **v2 8 种子复测完成（核心工程缺陷已修复）** | 已完成两轮 `zjut` RTX 4090 配对实验：v1（12 种子，见 [v1 summary.json](../runs/g1-p4a-unitree-corridor-20261203/summary.json)）锁定 `ramp` 制动；v2（8 种子 × 5 场景，含新增 `crossing_conflict`，见 [v2 summary.json](../runs/g1-p4a-unitree-corridor-20261203-v2/summary.json)）修复擦外墙、`STOP/UNAVAILABLE` 吸收态及未标定 `travel_m=0.84` 误拒后，**`bypass` 达成 `8/8` 无碰撞到达（v1 擦墙归零）**、`crossing_near` 与 `crossing_late` 中 `predicted` 均达成 **`8/8` 到达、0 碰撞**（`instant` 分别出现 `2/8` 和 `1/8` 选错侧碰撞），`blocked` **`8/8` 安全停稳**，新增 `crossing_conflict` 上 `direct` `8/8` 碰撞、`predicted` `7/8` 安全绕行（1 局因初测 3 帧速度低估锁定 `left`）、`instant` `8/8` 停等后恢复到达（详见第 4 节）。 |
-| **P4b 终点切换 / Phase 2 扩展** | 未开始 | 取消异构多专家混蒸；同构蒸馏留作 Phase 2 可选扩展。 |
+| **P4b 终点切换 / Phase 2 扩展** | **Stage 3 终点 12 s 站立验证完成（微动静止率待优化）** | 已在 `cat_to_stand_indoor_chain` 与 P3 四场景全链路验证 `UNITREE_WALK → ramp → UNITREE_STAND` 12.0 s 室内稳态站立：`cat_to_stand` 中 `smooth` 达成 **`30/32`**（vs `direct` `29/32`，跳转幅度 `0.06` vs `0.2715 rad`），P3 全场到达均 **`100%`（`123/123`）保持 12 s 不倒**；终段 2 s 严格静立率分别为 `19/32`（P4b）与 `17/128`（P3），源于 Unitree Velocity v0 在零速指令下仍有小幅微步（`0.16–0.25 rad/s`），留作 Stage 4 / Phase 2 零步锁死扩展。 |
 
 ## 3. 2026-11-25 关键实验归档（含负结果与止损记录）
 
@@ -140,6 +140,32 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
 
 - **Stage 2 结项结论**：已推翻并取代 2026-11-25 负结果。通过“父 Critic 热启预热 + KL 防遗忘锚定 + 长 rollout（160/80）+ 紧间距 12 cm 四栏多样性训练”，**`v2 model_80.pt`（`dd85b5d0…`）** 在完全同接口（`162 / 250 / 12`）下成为 Stage 2 正式锁定的 CAT 连续跨栏专家，Stage 3 可直接进入真实出口→入口专家交接（P2b/P4b）与地图自动生成候选选路（P3）。
 
+### 4.6 Stage 3 实测结论（P2b/P4b 双向专家交接与 P3 3D 体素自动选路）
+
+基于 Stage 1 锁定的 `Unitree Velocity v0 (ramp)` 与 Stage 2 锁定的 **`v2 model_80.pt`（`dd85b5d0…`）**，在 `zjut` RTX 4090 上分两步完成 Stage 3 全同初态配对验证：
+
+- **Step 3.1：P2b 双向专家交接与 P4b 终点 12.0 s 室内站立**（[cat_expert_handoff.py](../src/embodied_learning/policies/cat_expert_handoff.py)、[evaluate_p2b_p4b_handoffs.py](../tools/experiments/evaluate_p2b_p4b_handoffs.py)、[summary.json](../runs/g1-p2b-p4b-handoffs-20261203/summary.json)，`n=32`/链路，名义物理条件，`exact_initial_state_matched=true`）：
+  - 设计要点：每次切换均执行对称 29-DoF 状态同步（`sync_cat_effective_action` / `sync_unitree_last_action`），并在交接后按 `blend_steps` 线性混合目标位置与 PD 刚度/阻尼增益；终点前 0.35 m 触发 `ramp` 减速并校验头顶净空后切入 `UNITREE_STAND` 维持 12.0 s（600 steps）。
+
+| 交接链路（每格 `n=32`） | `direct (blend=1)` 12 s 全链路安全 | `smooth (blend=10)` 12 s 全链路安全 | 配对净胜负（`smooth` vs `direct`） | `h1` 目标跳转中位数（`direct / smooth`） | `h2` 目标跳转中位数（`direct / smooth`） | 全程跌倒（`direct / smooth`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| `hurdle_full_chain`（三栏） | `30/32` | **`32/32 (100%)`** | **`+2 / -0`** | `0.4786 / 0.3301 rad` | `0.4463 / 0.2548 rad` | `0 / 0` |
+| `low_roof_full_chain`（`1.35 m`） | `32/32` | **`32/32 (100%)`** | `0 / 0` | `0.4319 / 0.2432 rad` | `0.5178 / 0.2268 rad` | `0 / 0` |
+| `cat_to_stand_indoor_chain`（P4b） | `29/32` | **`30/32 (93.8%)`** | **`+3 / -2`** | — | 终点切换跳转 `0.2715 / 0.0600 rad` | `0 / 0` |
+
+- **Step 3.2：P3 3D 占栅格自动候选生成与四场景多专家闭环选路**（[cat_static_route_generator.py](../src/embodied_learning/tasks/cat_static_route_generator.py)、[evaluate_p3_static_routing.py](../tools/experiments/evaluate_p3_static_routing.py)、[summary.json](../runs/g1-p3-static-routing-20261203/summary.json)，`n=32`/对照臂 × 4 场景共 `384` 局，`exact_initial_state_matched=true`）：
+  - **关键实证边界与修复**：初轮闭环实测暴露两条 Stage 2 未显露的系统边界——(1) 在 `1.50 m`（`root_sdf=0.74 m`）窄走廊中，训练于 `2.20 m` 宽通道（`root_sdf=1.09 m`）的 `model_80.pt` 遇到单栏（`2/32`）和窄低顶（`0/32`）均出现大量侧壁碰撞 OOD 失效，因此规划器将 `hurdle_min_corridor_width_m` / `roof_min_corridor_width_m` 校准锁定为 `1.80 m`（对 `1.50 m` 窄栏廊显式以 `narrow_hurdle_corridor` 拒收，已加回归单测）；(2) 低顶区域由于 `roof_occ` 将场内障碍距离压零，`duck` 极易贴边拐入内墙，经为 `duck` 补齐 `wall_dist_c >= 0.52` 与中轴靶点过滤（`0.85 * max_w`）+ 弦净空保底 `_rdp_safe` 后，路线稳定沿走廊中线（`y=2.20 m`）切入与穿出。
+
+| P3 场景（每格 `n=32`，全图体素自动规划） | 规划选路与专家 | 规划延时 `P50 / P95 (ms)` | `direct_goal_cat` 安全到达 | `geometric_shortest` 安全到达 | `planned_multi_expert` 12 s 全链路安全 | 关键失效/对照对比结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `v1_mixed_short_detour`（4 栏 `12 cm` + `1.18 m` 低顶 + 开阔右绕） | `right / unitree_walk`（4/4 一致） | `32.31 / 34.39` | `2/32`（`30` 碰） | `5/32`（选 `cross`，`27` 碰） | **`32/32 (100%)`**（0 碰 0 跌） | 自动拒收低把握四栏与 `1.18 m` 超限低顶，改走平滑右绕 |
+| `v2_long_detour_vs_hurdle`（`2.20 m` 单栏 `10 cm` vs 长绕行） | `cross / cat_traversal_v2` | `20.27 / 22.14` | `29/32`（`3` 碰） | `31/32`（选 `cross`） | **`31/32 (96.9%)`**（`h1 32`, `h2 31`） | 单栏直跨显著短于长绕行（中位耗时 `11.12 s`） |
+| `v3_viable_roof_135_vs_blocked_center`（中路封死 + 左路 `1.35 m` 低顶） | `duck / cat_traversal_v2` | `20.45 / 20.60` | `0/32`（`27` 碰 `6` 跌） | `4/32`（同选 `duck_0`，`27` 碰 `1` 跌） | **`30/32 (93.8%)`**（`h1 32`, `h2 30`） | 证明**双向 Unitree↔CAT 交接**对偏置低顶通道至关重要（纯 CAT 仅 `4/32`） |
+| `v4_constrained_exit_hurdle_vs_detour`（单栏后 `0.82 m` 挡板阻断出口） | `right / unitree_walk` | `20.90 / 21.69` | `0/32`（`32` 碰） | `0/32`（选 `cross`，`32` 碰） | **`30/32 (93.8%)`**（0 碰 `2` 超时） | 识别 `insufficient_exit_space` 并安全绕过几何最短陷阱 |
+| **P3 四场景合计（`n=128`/对照臂）** | **4/4 自动选路正确** | **最大 `P95 = 34.39 ms < 50`** | `31/128 (24.2%)` | `40/128 (31.3%)` | **`123/128 (96.1%)`（全程 `0` 跌倒）** | **全面达到 Stage 3 交付阈值** |
+
+- **Stage 3 结项结论**：已实现“3D 体素自动候选生成 + 专家能力/几何净空过滤 + Unitree ↔ CAT 双向平滑交接 + 终点 12 s 静止站立”的完整静态多专家上层规划执行链；遗留优化项主要是 `UNITREE_STAND` 零速指令下仍有微步抖动（终段 2 s 严格静立率 P4b `19/32`、P3 `17/128`，但 `123/123` 到位均保持 12 s 不倒），后续可与 **Stage 4（P4 双缓冲异步在线建场与死胡同重规划闭环）** 推进。
+
 ## 5. 待处理工程卫生提示
 
-- 当前工作区已切出干净本地分支 `route-a-stage2`（Stage 1 固化提交 `f3ceea7`，Stage 2 基建与 `v1` 脚本提交 `0c79f5f`，Stage 2 结项已提交并同步 `zjut`），保证本地与远程代码状态完全可追溯。
+- 当前工作区位于干净本地分支 `route-a-stage2`（Stage 1 提交 `f3ceea7`，Stage 2 基建 `0c79f5f`，Stage 2 结项 `af77fb6`，Stage 3 核心代码、测试与实测结论已同步写入并将在本地分支提交固化；`runs/` 与 `.pt` 权重不纳入 Git 提交）。
