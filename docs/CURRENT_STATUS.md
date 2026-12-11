@@ -14,7 +14,7 @@
 3. 静态场景收窄为 4 类核心场景族（连续地栏、物理可达低顶、多路径取舍、走廊动态避障）；P2a 补训禁用 `actor_only` 冷启动 Critic 与 40 步短 rollout。
 4. 先逐项验收专家能力与真实连续交接，每轮分支前写明假设、配对基线与预算；若干预生效而任务指标无改善，按预算止损归档并切换备选方案。
 
-## 2. 里程碑进度总览（截至 2026-12-04）
+## 2. 里程碑进度总览（截至 2026-12-11）
 
 | 阶段 | 状态 | 已验证结果与关键缺口 |
 | --- | --- | --- |
@@ -26,6 +26,7 @@
 | **P4 静态在线闭环** | **Stage 4 完成（双缓冲异步建场 + 在线 LiDAR 闭环验收通过）** | 已实现双缓冲零空窗异步目标切换（[online_field.py](../src/embodied_learning/perception/online_field.py)、[field_worker.py](../src/embodied_learning/perception/field_worker.py)、[async_field.py](../src/embodied_learning/perception/async_field.py)）、GPU `0.30 m` 足部势场重混合与裸占用快照导出（[cat_online.py](../src/embodied_learning/tasks/cat_online.py)）、以及增量在线体素重规划器 [cat_online_planner.py](../src/embodied_learning/tasks/cat_online_planner.py)。`zjut` RTX 4090 上 3 类在线 LiDAR 闭环场景（`n=8` 配对种子/格，合计 `72` 局，`exact_initial_state_matched=true`）中，**`online_planned_double_buffer` 取得 `23/24 (95.8%)` 导航安全且 `23/24 (95.8%)` 12 s 全链路稳定站立**（`s1 8/8`、`s2 7/8`、`s3 8/8`，`0` 跌倒），**目标切换黑屏步数 `0` 步**（vs 单缓冲 `132` 步、`20/24`，在多路径切换复杂的 `s3` 上单缓冲跌至 `5/8` 碰撞/超时）、**在线直给 CAT 仅 `5/24`（`s1 0/8`、`s3 0/8`）**，`s1/s3` 均实现 **`8/8` 遮挡失效增量换路**，规划器最大延时 **`P95 = 24.42 ms`**（`< 50 ms`）（详见 [p4 summary.json](../runs/g1-p4-online-closed-loop-20261204/summary.json) 与第 4.7 节）。 |
 | **P4a 走廊动态避障** | **v2 8 种子复测完成（核心工程缺陷已修复）** | 已完成两轮 `zjut` RTX 4090 配对实验：v1（12 种子，见 [v1 summary.json](../runs/g1-p4a-unitree-corridor-20261203/summary.json)）锁定 `ramp` 制动；v2（8 种子 × 5 场景，含新增 `crossing_conflict`，见 [v2 summary.json](../runs/g1-p4a-unitree-corridor-20261203-v2/summary.json)）修复擦外墙、`STOP/UNAVAILABLE` 吸收态及未标定 `travel_m=0.84` 误拒后，**`bypass` 达成 `8/8` 无碰撞到达（v1 擦墙归零）**、`crossing_near` 与 `crossing_late` 中 `predicted` 均达成 **`8/8` 到达、0 碰撞**（`instant` 分别出现 `2/8` 和 `1/8` 选错侧碰撞），`blocked` **`8/8` 安全停稳**，新增 `crossing_conflict` 上 `direct` `8/8` 碰撞、`predicted` `7/8` 安全绕行（1 局因初测 3 帧速度低估锁定 `left`）、`instant` `8/8` 停等后恢复到达（详见第 4 节）。 |
 | **P4b 终点切换 / Phase 2 扩展** | **Stage 3 终点 12 s 站立验证完成（微动静止率待优化）** | 已在 `cat_to_stand_indoor_chain` 与 P3 四场景全链路验证 `UNITREE_WALK → ramp → UNITREE_STAND` 12.0 s 室内稳态站立：`cat_to_stand` 中 `smooth` 达成 **`30/32`**（vs `direct` `29/32`，跳转幅度 `0.06` vs `0.2715 rad`），P3 全场到达均 **`100%`（`123/123`）保持 12 s 不倒**；终段 2 s 严格静立率分别为 `19/32`（P4b）与 `17/128`（P3），源于 Unitree Velocity v0 在零速指令下仍有小幅微步（`0.16–0.25 rad/s`），留作 Stage 4 / Phase 2 零步锁死扩展。 |
+| **P5 动静统一在线闭环** | **Stage 5 完成（P4 + P4a 统一监督器 8 种子闭环验收通过）** | 已实现 [cat_unified_online_supervisor.py](../src/embodied_learning/tasks/cat_unified_online_supervisor.py)（Dynablox `ever_free_2d` 自由空间新颖性掩码、`_static_bar_2d` 清残余脚踝体素保留静态低栏、`0.14 m` 锚点+速度门控滞留推广、时间索引 `0.72 m` 预进入持有及防抖 `STOP` 状态机）与 [evaluate_p5_unified_online.py](../tools/experiments/evaluate_p5_unified_online.py)（解耦 `field_goal_xy` / `walk_target_xy` 零黑屏接口）。`zjut` RTX 4090 上 3 场景 × 3 臂 × 8 种子（72 局，`exact_initial_state_matched=true`）中，**`online_unified_predicted` 达成 `21/24 (87.5%)` 导航安全且 `21/24 (87.5%)` 12 s 稳态站立（`u1 7/8`、`u2 6/8`、`u3 8/8`），`0/24` 碰撞、`0` 黑屏、`0` 绕行中止**，显著优于 `online_static_only`（`10/24 (41.7%)`、`12` 碰撞，`u1 0/8`、`u2 3/8`），规划/监督最大 `P95` 延时分别为 **`24.78 ms` / `10.06 ms`**（均 `< 50 ms`）；并记录 `u1 s=6/8` 异步并发下 `fall=1`（独立单集复测通过）及 `u2 2/8` 绕行超时边界（详见 [p5 summary.json](../runs/g1-p5-unified-online-20261211-v1/summary.json) 与第 4.8 节）。 |
 
 ## 3. 2026-11-25 关键实验归档（含负结果与止损记录）
 
@@ -185,7 +186,28 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
 
 - **Stage 4 结项结论**：在完全依赖实时机载 LiDAR、无环境先验障碍盒透视的闭环条件下，验证了“双缓冲异步 CUDA 势场切换（0 黑屏）+ 增量 3D 体素失效检测/重规划（P95 24.42 ms）+ Unitree ↔ CAT 双向平滑交接 + 12 s 稳态站立”的完整 Route A 静态在线闭环系统；且多路径复杂切换场景 `s3` 直接证伪了单缓冲的目标切换空窗隐患（黑屏 65 步导致 5/8 vs 双缓冲 8/8）。
 
+### 4.8 Stage 5 实测结论（P4 + P4a 动静统一在线闭环）
+
+基于 Stage 4 静态在线 LiDAR 闭环（双缓冲异步 CUDA 势场 + `v2 model_80.pt` `dd85b5d0…` `foot_radius_m=0.30` + Unitree Velocity v0 `ramp`），完成动态轨迹预测与静态体素重规划的统一在线闭环集成（脚本：[evaluate_p5_unified_online.py](../tools/experiments/evaluate_p5_unified_online.py) · 监督器：[cat_unified_online_supervisor.py](../src/embodied_learning/tasks/cat_unified_online_supervisor.py) · 单测：[test_p5_unified_online_closed_loop.py](../tests/test_p5_unified_online_closed_loop.py) · 产物：[summary.json](../runs/g1-p5-unified-online-20261211-v1/summary.json)）：
+
+- **核心工程设计与实证修复**：
+  1. **Dynablox 自由空间新颖性动态聚类 + 静态低栏保护**：在无场景先验下仅消费 `OccupancyMapper` 实时 `(raw_occupied, known_mask)`，以历史射线穿行自由掩码 `_ever_free_2d`（`z ∈ [0.45, 1.30]`）+ 3×3 腐蚀提取前景动态簇，从根上消除平行走廊墙、拐角与端盖误检；同时以 `_static_bar_2d`（无高柱伴随的持久化低矮体素）在 `filter_static_occupancy` 中清除动态行人遗留的脚踝残留体素而不误删真实静态地栏 `bar_0`。
+  2. **锚点半径滞留推广 + 同模式交接（防误推广与防死锁）**：以 `0.14 m` 位移锚点与稳定速度门控联合判定滞留推广（`stall_promote_s = 1.20 s`），避免 `0.28 m/s` 缓慢行人被误推为静态墙；在 `update_static_map` 中按 `(new_mode != prev_mode) or (not still_blocked)` 将已推广障碍物归档入 `_promoted_static_boxes` 并平滑交接回 `Motion.CONTINUE`。
+  3. **时间索引跨栏前持有与解耦双缓冲控制**：`_has_cat_crossing_conflict` 以多档穿行速度（`0.35 / 0.48 / 0.68 m/s`）与 **`0.72 m` 横向安全包络**判定 CAT 入口是否冲突，`_apply_pre_entry_hold` 在 `STOP` 态下以 3 帧连续净空迟滞持有（修复主循环 `STOP -> SLOW` 抖动与低速行人刚露头误释放）；评测循环分离静态 `field_goal_xy`（喂入 `AsyncFieldMap`）与瞬时 `walk_target_xy`（喂入 Unitree 局部绕行/跟随），全流程保持 **`0` 目标切换黑屏步**。
+- **8 种子严格同初态三臂配对实测（`zjut` RTX 4090，`72` 局，`exact_initial_state_matched=true`）**：
+
+| Stage 5 场景（每格 `n=8`） | `online_static_only` 安全 / 12 s（碰 / 跌 / 超时） | `online_unified_instant` 安全 / 12 s（碰 / 跌 / 超时 / abort） | `online_unified_predicted` 安全 / 12 s（碰 / 跌 / 超时 / abort） | 中位耗时 `inst / pred (s)` | 规划 `P95` / 监督 `P95 (ms)` | 关键机制计数（`pred`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| `u1_hurdle_with_crossing_obstacle`（静态栏 + `0.28 m/s` 横穿行人） | `0/8` / `0/8`（`7 / 1 / 0`） | `7/8` / `7/8`（`1 / 0 / 0 / 0`） | **`7/8 (87.5%)` / `7/8`**（**`0` 碰** / `1` 跌 / `0` / `0`） | `20.86` / **`18.36`** | `24.21` / `10.06` | `hold=8/8`, `blackout=0` |
+| `u2_occluded_dead_end_with_dynamic_crosser`（盲区死胡同 + 异侧横穿行人） | `3/8` / `3/8`（`4 / 0 / 1`） | `6/8` / `6/8`（`0 / 0 / 2 / 5`） | **`6/8 (75.0%)` / `6/8`**（**`0` 碰** / **`0` 跌** / `2` / **`0`**） | `29.82` / **`27.44`** | `13.21` / `9.76` | `yield=8/8`, `prom=8/8`, `blackout=0` |
+| `u3_dynamic_blocker_forces_low_roof_switch`（移动阻断物停堵中路 → 反悔切左 `1.35 m` 低顶） | `7/8` / `7/8`（`1 / 0 / 0`） | **`8/8` / `8/8`**（`0 / 0 / 0 / 0`） | **`8/8 (100%)` / `8/8`**（**`0` 碰** / **`0` 跌** / `0` / `0`） | `25.50` / `25.80` | `24.78` / `7.71` | `prom=6/8`, `inv=8/8`, `blackout=0` |
+| **Stage 5 三场景合计（`n=24`/臂）** | `10/24 (41.7%)`（`12 / 1 / 1`） | `21/24 (87.5%)`（`1 / 0 / 2 / 5`） | **`21/24 (87.5%)`（`0` 碰 / `1` 跌 / `2` 超时 / `0` abort）** | `u1/u2` 均显著更快 | **最大 `24.78` / `10.06`**（均 `< 50`） | **三臂全场 `0` 黑屏** |
+
+- **剩余边界与透明说明**：
+  1. `u1` 中 `online_unified_predicted` 在 `s=6/8`（`seed=95006`）并发异步场龄较高（该分片 `field_age_p95 = 210.36 ms`）时触发 `hold=2` 急停并跌倒 1 次（`fall=1/8`）；同一种子 `seed=95006` 在独立 GPU 5 单集复测（`hold=1`）下完整无碰无跌通过，其余 `23/24` 局 `predicted` 与 `24/24` 局 `instant` 均 `0` 跌倒，**`24` 局 `online_unified_predicted` 全程 `0` 碰撞**。
+  2. `u2` 中 `online_unified_predicted`（及 `instant`）各有 `2/8` 触发 `nav_timeout`（36 s 上限），源于先深入盲区触发静态失效换路后又在回程连续避让行人与静态推广，叠加外部 GPU 并发调度延迟导致总体耗时略超 36 s（期间无碰撞无跌倒）。
+
 ## 5. 待处理工程卫生提示
 
-- 当前工作区位于干净本地分支 `route-a-stage2`（Stage 1 `f3ceea7`、Stage 2 基建 `0c79f5f`、Stage 2 结项 `af77fb6`、Stage 3 结项 `6459c81`；Stage 4 代码、测试与实测结论已同步写入并将在本地分支提交固化；`runs/` 与 `.pt` 权重不纳入 Git 提交）。
-- Stage 4 验收全部完成后，下一步可进入动态场景闭环整合（合并 P4a 动态走廊避障与 P4 静态在线重规划状态机）或真机/同构感知蒸馏等二期扩展。
+- 当前工作区位于干净本地分支 `route-a-stage2`（Stage 1 `f3ceea7`、Stage 2 基建 `0c79f5f`、Stage 2 结项 `af77fb6`、Stage 3 结项 `6459c81`、Stage 4 结项 `00e4b27`；Stage 5 代码、13 项新单测与实测结论将随本轮本地提交固化，不推送远端；`runs/` 与 `.pt` 权重不纳入 Git 提交）。
+- 本地全量单测已验证通过：`pytest tests --ignore=tests/test_scan.py -q` -> **`796 passed`**，Stage 5 全部 Python 文件 `ruff check` 零报错。Route A 核心线上闭环里程碑（Stage 1–5）已全部收官，后续可扩展至多动态障碍追踪、`UNITREE_STAND` 微步抑制或 Phase 2 同构感知蒸馏。
