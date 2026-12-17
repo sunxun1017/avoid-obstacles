@@ -214,7 +214,7 @@ class CatAmpEnv:
         for scene_id, scene in enumerate(manifest.scenes):
             for box_id, box in enumerate(scene.boxes):
                 ent_name = f"obstacle_{scene_id}_{box_id}"
-                half = tuple(float(s) / 2.0 for s in box.size)
+                half = tuple(float(s) for s in box.half_size)
                 cfg.scene.entities[ent_name] = EntityCfg(
                     spec_fn=lambda h=half: _box_spec(h),
                 )

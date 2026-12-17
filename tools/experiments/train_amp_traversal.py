@@ -38,8 +38,6 @@ def _git_head() -> str:
 
 
 def _box(
-    name: str,
-    kind: str,
     x: float,
     y: float,
     bottom: float,
@@ -48,49 +46,39 @@ def _box(
     height: float,
 ) -> dict:
     return {
-        "name": name,
-        "kind": kind,
         "center": [x, y, bottom + height / 2.0],
-        "size": [length, width, height],
+        "half_size": [length / 2.0, width / 2.0, height / 2.0],
     }
 
 
-def _roof_scene(scene_id: str, bottom_z: float) -> dict:
+def _scene_record(scene_id: str, boxes: list[dict]) -> dict:
     return {
         "id": scene_id,
-        "bounds": {"min": [-3.0, -1.6, 0.0], "max": [3.0, 1.6, 2.2]},
-        "starts": [[-2.2, 0.0, 0.8]],
-        "goals": [[2.2, 0.0, 0.8]],
-        "boxes": [
-            _box("roof", "roof", 0.0, 0.0, bottom_z, 1.30, 2.20, 0.20),
-        ],
-    }
-
-
-def _hurdle_scene(scene_id: str, heights: tuple[float, ...]) -> dict:
-    xs = [-0.8, 0.0, 0.8] if len(heights) == 3 else [0.0]
-    boxes = [
-        _box(f"bar_{i}", "bar", xs[i], 0.0, 0.0, 0.16, 1.80, h)
-        for i, h in enumerate(heights)
-    ]
-    return {
-        "id": scene_id,
-        "bounds": {"min": [-3.0, -1.6, 0.0], "max": [3.0, 1.6, 2.2]},
+        "origin": [-3.0, -1.6, 0.0],
+        "shape": [121, 65, 45],
+        "voxel_size": 0.05,
         "starts": [[-2.2, 0.0, 0.8]],
         "goals": [[2.2, 0.0, 0.8]],
         "boxes": boxes,
     }
 
 
+def _roof_scene(scene_id: str, bottom_z: float) -> dict:
+    return _scene_record(
+        scene_id,
+        [_box(0.0, 0.0, bottom_z, 1.30, 2.20, 0.20)],
+    )
+
+
+def _hurdle_scene(scene_id: str, heights: tuple[float, ...]) -> dict:
+    xs = [-0.8, 0.0, 0.8] if len(heights) == 3 else [0.0]
+    boxes = [_box(xs[i], 0.0, 0.0, 0.16, 1.80, h) for i, h in enumerate(heights)]
+    return _scene_record(scene_id, boxes)
+
+
 def build_phase2_manifest(output_path: Path, split: str) -> Path:
     """Write strictly separated train/dev/blind scene manifests for Phase 2."""
-    flat = {
-        "id": "flat_anchor",
-        "bounds": {"min": [-3.0, -1.6, 0.0], "max": [3.0, 1.6, 2.2]},
-        "starts": [[-2.2, 0.0, 0.8]],
-        "goals": [[2.2, 0.0, 0.8]],
-        "boxes": [],
-    }
+    flat = _scene_record("flat_anchor", [])
     if split == "train":
         scenes = [
             flat,
@@ -113,12 +101,7 @@ def build_phase2_manifest(output_path: Path, split: str) -> Path:
     else:
         raise ValueError(f"Unknown split: {split}")
 
-    payload = {
-        "version": 1,
-        "voxel_size": 0.05,
-        "robot_radius": 0.25,
-        "scenes": scenes,
-    }
+    payload = {"scenes": scenes}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return output_path
