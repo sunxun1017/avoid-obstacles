@@ -127,6 +127,31 @@ class CatSensorReader:
 
             self.depth = DepthCameraReader(env, "cat_depth")
 
+    def _classify_geom_hits(
+        self, ids: torch.Tensor, is_geom: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        valid_id = is_geom & (ids >= 0) & (ids < len(self.robot_geom))
+        safe = ids.clamp(0, len(self.robot_geom) - 1)
+        return (
+            valid_id & self.robot_geom[safe],
+            valid_id & self.ground_geom[safe],
+        )
+
+    def read_lidar_raw(
+        self,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(ranges, self_hits, ground_hits)`` of shape ``[B, E * A]``."""
+        if self.config.source != "lidar":
+            raise ValueError("read_lidar_raw requires source='lidar'.")
+        import warp as wp
+
+        sensor = self.env.scene["cat_lidar"]
+        data = sensor.data
+        ranges = data.distances.clone().reshape(self.env.num_envs, -1)
+        ids = wp.to_torch(sensor._ray_geomid).clone().long().reshape(ranges.shape)
+        self_hits, ground_hits = self._classify_geom_hits(ids, ids >= 0)
+        return ranges, self_hits, ground_hits
+
     def read(self):
         import mujoco
 
@@ -163,8 +188,5 @@ class CatSensorReader:
             )
             ids = wp.to_torch(sensor._ray_geomid).clone().long()
             is_geom = ids >= 0
-        valid_id = is_geom & (ids >= 0) & (ids < len(self.robot_geom))
-        safe = ids.clamp(0, len(self.robot_geom) - 1)
-        return filter_mapping_rays(
-            rays, valid_id & self.robot_geom[safe], valid_id & self.ground_geom[safe]
-        )
+        self_hits, ground_hits = self._classify_geom_hits(ids, is_geom)
+        return filter_mapping_rays(rays, self_hits, ground_hits)

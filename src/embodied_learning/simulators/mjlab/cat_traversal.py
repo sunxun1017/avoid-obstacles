@@ -292,16 +292,20 @@ def read_cat_reward_inputs(env, state):
         envelope = env.cat_foot_envelope
         pos = env.sim.data.geom_xpos
         centers = envelope.world_centers(
-            pos, env.sim.data.geom_xmat.reshape(*pos.shape[:2], 3, 3),
+            pos,
+            env.sim.data.geom_xmat.reshape(*pos.shape[:2], 3, 3),
             env.scene.env_origins.to(pos),
         )
         mask = (envelope.groups == 3) | (envelope.groups == 4)
         payload["foot_cover"] = (
-            centers[:, mask], envelope.radii[mask], envelope.groups[mask] - 3,
+            centers[:, mask],
+            envelope.radii[mask],
+            envelope.groups[mask] - 3,
         )
     if getattr(env, "cat_dynamic", None) is not None:
         payload["dynamic"], payload["joint_geometry"] = env.cat_dynamic.payload(
-            payload["root_position"], nav,
+            payload["root_position"],
+            nav,
         )
     return payload
 
@@ -388,7 +392,7 @@ def _source_reset(env, env_ids):
             robot = env.scene["robot"]
             roots = robot.data.default_root_state[slots].clone()
             roots[:, :3] = state.goals[slots] + env.scene.env_origins[slots]
-            roots[:, 3:7] = roots.new_tensor([1., 0., 0., 0.])
+            roots[:, 3:7] = roots.new_tensor([1.0, 0.0, 0.0, 0.0])
             roots[:, 7:] = 0
             robot.write_root_state_to_sim(roots, env_ids=slots)
     obstacle_pushes = getattr(env, "cat_obstacle_pushes", None)
@@ -413,6 +417,7 @@ def make_cat_env(
     seed,
     options,
     online_sensor=None,
+    aux_sensor=None,
     foot_contact_force=None,
     risk_guidance=None,
     task_profile="cat_source_v1",
@@ -432,7 +437,9 @@ def make_cat_env(
         or joint_config is not None
         or online_sensor is not None
     ):
-        raise ValueError("Training speed variation requires the offline CAT source task.")
+        raise ValueError(
+            "Training speed variation requires the offline CAT source task."
+        )
     unitree_bridge = training_disturbance_profile == UNITREE_G1_BRIDGE
     if training_disturbance_profile is not None and (
         not unitree_bridge
@@ -443,17 +450,27 @@ def make_cat_env(
         or not all(options.get(key) for key in ("random_pd", "random_rfi", "push"))
         or options.get("noise_level") != 1.0
     ):
-        raise ValueError("Unitree bridge requires its own training disturbance profile.")
+        raise ValueError(
+            "Unitree bridge requires its own training disturbance profile."
+        )
     if obstacle_phase_push is not None:
-        from embodied_learning.tasks.cat_phase_push_curriculum import TraversalPhasePush
+        from embodied_learning.tasks.cat_phase_push_curriculum import (
+            TraversalPhasePush,
+        )
         from embodied_learning.tasks.cat_traversal_safety import TRAVERSAL_VERSION
-        if (obstacle_phase_push != TraversalPhasePush.version or not unitree_bridge
-                or options.get("traversal_robustness") != TRAVERSAL_VERSION):
+
+        if (
+            obstacle_phase_push != TraversalPhasePush.version
+            or not unitree_bridge
+            or options.get("traversal_robustness") != TRAVERSAL_VERSION
+        ):
             raise ValueError("Obstacle phase pushes require v2 Unitree training.")
     if training_rfi_multiplier is not None and (
         execution_profile != "source_train" or rfi_amplitude_multiplier != 1.0
     ):
-        raise ValueError("Training RFI schedule requires the original source profile.")
+        raise ValueError(
+            "Training RFI schedule requires the original source profile."
+        )
     if (
         task_profile == "cat_recovery_v1"  # """ 任务配置类型 """
         and online_sensor is not None
@@ -461,6 +478,8 @@ def make_cat_env(
         raise ValueError(
             "Online sensors do not support the known-scene recovery task."
         )
+    if online_sensor is not None and aux_sensor is not None:
+        raise ValueError("online_sensor and aux_sensor are mutually exclusive.")
     if online_sensor is not None:
         from embodied_learning.tasks.cat_online import CatOnlineFields
 
@@ -476,8 +495,11 @@ def make_cat_env(
     state_class, state_extra = CatTaskState, {}
     if joint_config is not None:
         from embodied_learning.tasks.cat_dynamic_state import JointTaskState
+
         if task_profile != "cat_source_v1" or online_sensor is not None:
-            raise ValueError("Joint expert requires the offline CAT source controller.")
+            raise ValueError(
+                "Joint expert requires the offline CAT source controller."
+            )
         state_class, state_extra = JointTaskState, dict(joint_config=joint_config)
     state = state_class(
         manifest,
@@ -505,7 +527,9 @@ def make_cat_env(
         random_pd=state.options["random_pd"],
         random_rfi=state.options["random_rfi"] and not unitree_bridge,
         rfi_amplitude_multiplier=(
-            rfi_amplitude_multiplier if training_rfi_multiplier is None else training_rfi_multiplier
+            rfi_amplitude_multiplier
+            if training_rfi_multiplier is None
+            else training_rfi_multiplier
         ),
     )
     cfg.commands = {}
@@ -524,13 +548,17 @@ def make_cat_env(
     cfg.rewards = {"source": RewardTermCfg(func=_source_reward, weight=1.0)}
     cfg.terminations = {
         n: TerminationTermCfg(
-            func=_source_done, params={"name": n}, time_out=n == "timeout" and joint_config is None
+            func=_source_done,
+            params={"name": n},
+            time_out=n == "timeout" and joint_config is None,
         )
         for n in ("fall", "collision", "invalid", "timeout")
     }
     if joint_config is not None:
         for name in ("outside_corridor", "complete"):
-            cfg.terminations[name] = TerminationTermCfg(func=_source_done, params={"name": name})
+            cfg.terminations[name] = TerminationTermCfg(
+                func=_source_done, params={"name": name}
+            )
     sensors = []
 
     def contact(name, primary, secondary):
@@ -585,16 +613,20 @@ def make_cat_env(
             )
     if joint_config is not None:
         from embodied_learning.simulators.mjlab.cat_dynamic import RADII, sphere_spec
+
         for i, radius in enumerate(RADII):
             entity = f"obstacle_dynamic_{i}"
             cfg.scene.entities[entity] = EntityCfg(
                 spec_fn=lambda radius=radius: sphere_spec(radius),
-                init_state=EntityCfg.InitialStateCfg(pos=(0., 0., -100.)),
+                init_state=EntityCfg.InitialStateCfg(pos=(0.0, 0.0, -100.0)),
             )
             name = f"cat_dynamic_{i}"
             obstacle_contacts.append(name)
-            contact(name, ContactMatch(mode="subtree", pattern="pelvis", entity="robot"),
-                    ContactMatch(mode="body", pattern="ball", entity=entity))
+            contact(
+                name,
+                ContactMatch(mode="subtree", pattern="pelvis", entity="robot"),
+                ContactMatch(mode="body", pattern="ball", entity=entity),
+            )
     cfg.scene.sensors = tuple(sensors)
     force_baseline = None
     if foot_contact_force is not None:
@@ -614,7 +646,8 @@ def make_cat_env(
             for sensor in cfg.scene.sensors
         )
     baseline_identity = None
-    if online_sensor is not None:
+    attached_sensor = online_sensor if online_sensor is not None else aux_sensor
+    if attached_sensor is not None:
         from mjlab.scene import Scene
 
         from embodied_learning.simulators.mjlab.cat_sensors import (
@@ -626,13 +659,14 @@ def make_cat_env(
         baseline = Scene(cfg.scene, device="cpu").compile()
         cfg.sim.mujoco.apply(baseline)
         baseline_identity = native_model_identity(baseline)
-        attach_online_sensor(cfg, online_sensor)
+        attach_online_sensor(cfg, attached_sensor)
 
     class CatNativeEnv(ManagerBasedRlEnv):
         def __init__(self):
             self.cat_state = self.field_state = state
             self.cat_obstacle_contacts = obstacle_contacts
             self.cat_sensor_config = online_sensor
+            self.cat_aux_sensor_config = aux_sensor
             self.cat_sensor_reader = None
             self.cat_sensor_schedule = None
             self.cat_phase_pushes = phase_pushes
@@ -652,7 +686,10 @@ def make_cat_env(
             self.cat_dynamic = None
             super().__init__(cfg=cfg, device=device)
             if state.traversal_safety is not None:
-                from embodied_learning.tasks.cat_substep_contacts import SubstepContacts
+                from embodied_learning.tasks.cat_substep_contacts import (
+                    SubstepContacts,
+                )
+
                 self.cat_substep_contacts = SubstepContacts(self)
 
         def load_managers(self):
@@ -660,11 +697,19 @@ def make_cat_env(
             # amplitude is already present in the action manager's config.
             self.cat_rfi_amplitude_multiplier = rfi_amplitude_multiplier
             if joint_config is not None:
-                from embodied_learning.simulators.mjlab.cat_dynamic import DynamicSphereRuntime
+                from embodied_learning.simulators.mjlab.cat_dynamic import (
+                    DynamicSphereRuntime,
+                )
+
                 self.cat_dynamic = DynamicSphereRuntime(self, joint_config)
             if state.traversal_safety is not None:
-                from embodied_learning.simulators.mjlab.cat_geometry import CollisionEnvelope
-                self.cat_foot_envelope = CollisionEnvelope.from_model(self.sim.mj_model, device)
+                from embodied_learning.simulators.mjlab.cat_geometry import (
+                    CollisionEnvelope,
+                )
+
+                self.cat_foot_envelope = CollisionEnvelope.from_model(
+                    self.sim.mj_model, device
+                )
             if task_profile == "cat_recovery_v1":
                 from embodied_learning.simulators.mjlab.cat_geometry import (
                     BoxEnvelopeQuery,
@@ -703,19 +748,33 @@ def make_cat_env(
             if unitree_bridge:
                 tick = self.episode_length_buf + 1
                 if self.cat_obstacle_pushes is None:
-                    ids = torch.nonzero(tick == state.push_interval, as_tuple=True)[0]
+                    ids = torch.nonzero(tick == state.push_interval, as_tuple=True)[
+                        0
+                    ]
                 else:
                     robot = self.scene["robot"]
-                    site = [robot.site_names.index(name) for name in G1_BODY_SCHEMA[3:5]]
-                    feet_x = robot.data.site_pose_w[:, site, 0] - self.scene.env_origins[:, None, 0]
-                    contact = torch.stack([
-                        self.scene[name].data.found.flatten(1).any(1)
-                        for name in ("cat_left_ground", "cat_right_ground")
-                    ], 1)
+                    site = [
+                        robot.site_names.index(name) for name in G1_BODY_SCHEMA[3:5]
+                    ]
+                    feet_x = (
+                        robot.data.site_pose_w[:, site, 0]
+                        - self.scene.env_origins[:, None, 0]
+                    )
+                    contact = torch.stack(
+                        [
+                            self.scene[name].data.found.flatten(1).any(1)
+                            for name in ("cat_left_ground", "cat_right_ground")
+                        ],
+                        1,
+                    )
                     geometry = state.traversal_safety
                     ids = self.cat_obstacle_pushes.select(
-                        tick, state.push_interval, feet_x, contact,
-                        geometry.push_front[state.scene_ids], geometry.push_back[state.scene_ids],
+                        tick,
+                        state.push_interval,
+                        feet_x,
+                        contact,
+                        geometry.push_front[state.scene_ids],
+                        geometry.push_back[state.scene_ids],
                     )
                 if len(ids):
                     if self.cat_dynamic is not None:
@@ -724,12 +783,18 @@ def make_cat_env(
                         moving = self.cat_dynamic.episode_dynamic[ids]
                         keep = ~moving
                         if joint_config["stage"] == 4:
-                            keep |= moving & (torch.rand(len(ids), device=device) < .2)
-                        state.push_interval[ids] = tick[ids] + state.sample_push_interval(len(ids))
+                            keep |= moving & (
+                                torch.rand(len(ids), device=device) < 0.2
+                            )
+                        state.push_interval[ids] = tick[
+                            ids
+                        ] + state.sample_push_interval(len(ids))
                         ids = ids[keep]
                     push_by_setting_velocity(self, ids, UNITREE_PUSH_VELOCITY_RANGE)
                     # In this profile the buffer holds each slot's next deadline.
-                    state.push_interval[ids] = tick[ids] + state.sample_push_interval(len(ids))
+                    state.push_interval[ids] = tick[
+                        ids
+                    ] + state.sample_push_interval(len(ids))
             elif state.options["push"]:
                 push = ((self.episode_length_buf + 1) % state.push_interval) == 0
                 if push.any():
@@ -759,10 +824,15 @@ def make_cat_env(
                     )
                     if len(ids):
                         root = torch.cat(
-                            (robot.data.root_link_pose_w[ids], robot.data.root_link_vel_w[ids]),
+                            (
+                                robot.data.root_link_pose_w[ids],
+                                robot.data.root_link_vel_w[ids],
+                            ),
                             dim=1,
                         ).clone()
-                        root[:, 7:9] += self.cat_phase_pushes.impulse(ids, self.common_step_counter)
+                        root[:, 7:9] += self.cat_phase_pushes.impulse(
+                            ids, self.common_step_counter
+                        )
                         robot.write_root_state_to_sim(root, env_ids=ids)
             if self.cat_substep_contacts is None:
                 return super().step(actions)
@@ -788,12 +858,17 @@ def make_cat_env(
     env = CatEnv(native)
     if joint_config is not None:
         from embodied_learning.tasks.cat_dynamic import JOINT_VERSION
-        env.schema.update(task_profile=JOINT_VERSION,
-                          observation="cat_joint_actor191_critic279_v1",
-                          joint=dict(joint_config),
-                          dynamic_envelope=native.cat_dynamic.envelope.schema())
+
+        env.schema.update(
+            task_profile=JOINT_VERSION,
+            observation="cat_joint_actor191_critic279_v1",
+            joint=dict(joint_config),
+            dynamic_envelope=native.cat_dynamic.envelope.schema(),
+        )
     if force_baseline is not None:
         env.schema["robot_model_identity"] = native.cat_force_baseline_identity
+    if aux_sensor is not None:
+        env.schema["robot_model_identity"] = native.cat_baseline_identity
     return env
 
 
@@ -888,7 +963,9 @@ class CatEnv(RslRlVecEnvWrapper):
             result[3]["contact_sensor_names"] = capture.names
             result[3]["contact_sensor_hits"] = capture.hits.clone()
             if capture.record_details:
-                result[3]["contact_geom_pairs"] = {k: sorted(v) for k, v in capture.pairs.items()}
+                result[3]["contact_geom_pairs"] = {
+                    k: sorted(v) for k, v in capture.pairs.items()
+                }
         result[3]["cat_metrics"] = state.last_metrics
         result[3]["cat_metric_definitions"] = state.metric_definitions
         log = result[3].setdefault("log", {})

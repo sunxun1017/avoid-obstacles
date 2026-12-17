@@ -108,9 +108,7 @@ def _make_hurdle_case(
             0.0,
             float(rng.uniform(0.14, 0.23)),
             float(rng.uniform(1.40, 1.78)),
-            max(0.055, height - 0.018 * ((i + 1) % 3))
-            if i != count - 2
-            else height,
+            max(0.055, height - 0.018 * ((i + 1) % 3)) if i != count - 2 else height,
         )
         for i, x in enumerate(positions)
     ]
@@ -151,9 +149,7 @@ def _make_spaced_hurdle_case(
             0.0,
             float(rng.uniform(0.15, 0.23)),
             float(rng.uniform(1.40, 1.78)),
-            max(0.055, height - 0.018 * ((i + 1) % 3))
-            if i != count - 2
-            else height,
+            max(0.055, height - 0.018 * ((i + 1) % 3)) if i != count - 2 else height,
         )
         for i, x in enumerate(positions)
     ]
@@ -492,6 +488,7 @@ def build_split_env(
     seed: int,
     training: bool,
     device: str,
+    aux_sensor=None,
 ):
     """Instantiate native CatEnv for a prepared split."""
     protocol = json.loads((root / "protocol.json").read_text())
@@ -526,6 +523,7 @@ def build_split_env(
         device=device,
         seed=seed,
         options=settings["task"],
+        aux_sensor=aux_sensor,
         execution_profile="source_train",
         rfi_amplitude_multiplier=protocol.get("rfi_amplitude_multiplier", 1.0),
         training_disturbance_profile=protocol["training_disturbance_profile"],
@@ -594,9 +592,7 @@ def attach_gentle_clearance_reward(env, cases: list[dict]):
         bottom = centers[:, :, 2, None] - r
         lateral = (centers[:, :, 1, None] - y[:, None]).abs() < half[:, None] + r
         overlaps = (
-            (foot_x + r > front[:, None])
-            & (foot_x - r < back[:, None])
-            & lateral
+            (foot_x + r > front[:, None]) & (foot_x - r < back[:, None]) & lateral
         )
         lead = ((foot_x + r - (front[:, None] - 0.18)) / 0.18).clamp(0.0, 1.0)
         grounded = payload["reward_inputs"].feet_contact[:, groups.long()].bool()
@@ -703,9 +699,7 @@ def run_train_or_smoke(args, *, is_smoke: bool) -> None:
         if args.resume is not None and not is_smoke:
             ckpt = train_specialist(env, cfg, run_dir, resume=args.resume.resolve())
         else:
-            ckpt = train_specialist(
-                env, cfg, run_dir, warmstart_actor_critic=parent
-            )
+            ckpt = train_specialist(env, cfg, run_dir, warmstart_actor_critic=parent)
         wall_s = time.perf_counter() - t0
         peak_gb = (
             torch.cuda.max_memory_allocated() / (1024**3)
@@ -855,9 +849,7 @@ def _evaluate_arm(
                 valid=valid.copy(),
                 root=payload["root_position"].cpu().numpy().copy(),
                 heels=heels.cpu().numpy().copy(),
-                flags=torch.stack(
-                    [state.saved_outcomes[k] for k in FLAGS], 1
-                )
+                flags=torch.stack([state.saved_outcomes[k] for k in FLAGS], 1)
                 .cpu()
                 .numpy()
                 .copy(),
@@ -872,8 +864,7 @@ def _evaluate_arm(
             assert saved_step is not None
             frames.append(saved_step)
             goal = (
-                np.linalg.norm(saved_step["root"][:, :2] - goal_np, axis=1)
-                <= 0.10
+                np.linalg.norm(saved_step["root"][:, :2] - goal_np, axis=1) <= 0.10
             )
             ended = (
                 goal
@@ -908,9 +899,7 @@ def _evaluate_arm(
         fall = bool(flags[:, 0].any())
         invalid = bool(flags[:, 4].any())
         passed_all, bar_map = _pass_case(case, roots, heels)
-        success = bool(
-            arrived and passed_all and not (collision or fall or invalid)
-        )
+        success = bool(arrived and passed_all and not (collision or fall or invalid))
         rows.append(
             dict(
                 slot=slot,
@@ -1097,9 +1086,7 @@ def main() -> None:
     elif args.stage == "train":
         run_train_or_smoke(args, is_smoke=False)
     elif args.stage == "eval-dev":
-        run_paired_eval(
-            args, split="dev_v2" if args.bank_version == "v2" else "dev"
-        )
+        run_paired_eval(args, split="dev_v2" if args.bank_version == "v2" else "dev")
     elif args.stage == "eval-blind":
         run_paired_eval(args, split="blind")
     else:
