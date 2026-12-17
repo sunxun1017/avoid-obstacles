@@ -168,7 +168,7 @@ class CatAmpEnv:
         cfg = unitree_g1_flat_env_cfg()
         cfg.scene.num_envs = self.num_envs
         cfg.sim.nconmax = 256
-        cfg.sim.njmax = 512
+        cfg.sim.njmax = 768
         cfg.seed = self.options.seed
         cfg.sim.mujoco.timestep = 0.002
         cfg.decimation = 10
@@ -217,6 +217,7 @@ class CatAmpEnv:
                 half = tuple(float(s) for s in box.half_size)
                 cfg.scene.entities[ent_name] = EntityCfg(
                     spec_fn=lambda h=half: _box_spec(h),
+                    init_state=EntityCfg.InitialStateCfg(pos=(0.0, 0.0, -100.0)),
                 )
                 obstacle_entities.append(ent_name)
 
