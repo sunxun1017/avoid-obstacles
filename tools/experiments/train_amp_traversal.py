@@ -118,8 +118,8 @@ def evaluate_policy(
 ) -> dict:
     """Evaluate a trained 29-DoF AMP policy under nominal physics conditions."""
     manifest = load_scene_manifest(manifest_path)
-    prepare_fields(manifest, field_cache_dir)
-    bank = load_field_cache(field_cache_dir, device=device)
+    cache_manifest = prepare_fields(manifest, field_cache_dir)
+    bank = load_field_cache(cache_manifest.path, manifest, device=device)
     ac, ckpt = load_amp_policy(checkpoint, device=device)
 
     results: dict[str, dict] = {}
@@ -218,8 +218,8 @@ def main() -> None:
     train_manifest_path = build_phase2_manifest(out / "train_scenes.json", "train")
     manifest = load_scene_manifest(train_manifest_path)
     cache_dir = out / "train_field_cache"
-    prepare_fields(manifest, cache_dir)
-    bank = load_field_cache(cache_dir, device=args.device)
+    cache_manifest = prepare_fields(manifest, cache_dir)
+    bank = load_field_cache(cache_manifest.path, manifest, device=args.device)
     motion_bank = AmpMotionBank.from_manifest(
         args.motion_manifest, device=args.device
     )
