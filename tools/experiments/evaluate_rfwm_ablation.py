@@ -180,6 +180,7 @@ def _evaluate_arm(
         ids = torch.arange(i * count, (i + 1) * count, device=dev)
         state.allowed = (i,)
         env.reset_slots(ids)
+    env.unwrapped.sim.sense()
     state.allowed = tuple(range(len(cases)))
     state.push_interval.fill_(100000)
     obs = env.get_observations()
@@ -567,7 +568,7 @@ def main() -> None:
     sensor_cfg = OnlineSensorConfig(
         source="lidar", max_range=5.0, azimuth_count=128, elevation_count=32
     )
-    env = build_split_env(
+    env, protocol = build_split_env(
         root,
         cases,
         num_envs=total_envs,
@@ -588,7 +589,6 @@ def main() -> None:
     )
 
     try:
-        protocol = json.loads((root / "protocol.json").read_text())
         teacher = _load_policy_checked(args.teacher, env, protocol, args.device)
         reader = CatSensorReader(env.unwrapped, sensor_cfg)
         goal_np = np.array(

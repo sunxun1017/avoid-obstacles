@@ -126,7 +126,7 @@ def main() -> None:
         azimuth_count=128,
         elevation_count=32,
     )
-    env = build_split_env(
+    env, protocol = build_split_env(
         root,
         cases,
         num_envs=args.num_envs,
@@ -136,7 +136,6 @@ def main() -> None:
         aux_sensor=sensor_cfg,
     )
     try:
-        protocol = json.loads((root / "protocol.json").read_text())
         teacher = _load_policy_checked(args.teacher, env, protocol, args.device)
         reader = CatSensorReader(env.unwrapped, sensor_cfg)
 
@@ -156,6 +155,7 @@ def main() -> None:
         state = env.cat_state
         state.allowed = tuple(range(len(cases)))
         env.reset_slots(torch.arange(args.num_envs, device=env.device))
+        env.unwrapped.sim.sense()
         state.push_interval.fill_(100000)
         obs = env.get_observations()
 
@@ -339,6 +339,7 @@ def main() -> None:
                         manual_reset_slots, dtype=torch.long, device=dev
                     )
                     env.reset_slots(m_ids)
+                    env.unwrapped.sim.sense()
                     obs = env.get_observations()
                 if finished_slots:
                     f_ids = torch.tensor(
@@ -352,6 +353,7 @@ def main() -> None:
                     if adapter is not None:
                         adapter.reset(f_ids)
 
+        completed = completed[: args.episodes]
         n_ep = len(completed)
         t_pad = max(ep["proprio"].shape[0] for ep in completed)
 
