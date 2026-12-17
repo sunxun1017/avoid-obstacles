@@ -167,8 +167,8 @@ class CatAmpEnv:
 
         cfg = unitree_g1_flat_env_cfg()
         cfg.scene.num_envs = self.num_envs
-        cfg.sim.nconmax = 128
-        cfg.sim.njmax = 300
+        cfg.sim.nconmax = 256
+        cfg.sim.njmax = 512
         cfg.seed = self.options.seed
         cfg.sim.mujoco.timestep = 0.002
         cfg.decimation = 10
