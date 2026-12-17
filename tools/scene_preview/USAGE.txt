@@ -1,0 +1,36 @@
+G1 十类静态室内场景预览（2026-11-17）
+
+服务器目录：/home/sunxun/embodied-learning/runs/indoor_scene_preview_v1
+当前查看器：http://127.0.0.1:18765 （服务器回环地址）
+本机已建立 SSH 转发，可直接打开同一地址。
+
+从其他电脑查看，先运行：
+  ssh -N -L 18765:127.0.0.1:18765 zjut
+再打开：http://127.0.0.1:18765
+
+服务器重新启动查看器（在项目根目录执行）：
+  .venv-field/bin/python tools/scene_preview/indoor_gallery.py --output runs/indoor_scene_preview_v1 --serve --port 18765
+
+重新生成模型与截图：
+  MUJOCO_GL=egl .venv-field/bin/python tools/scene_preview/indoor_gallery.py --output runs/indoor_scene_preview_v1 --build --render
+
+鼠标拖动旋转，滚轮缩放；下拉框切换十类场景；按钮切换俯视或重置视角。
+每个场地 8 × 6 m；网格 0.5 m。绿点为起点，红点为目标。
+G1 使用现有 mjlab 模型和 CAT 默认关节姿态，仅用于尺寸参照。
+
+01 连续地栏              06 三方向同时受限
+02 错位地栏              07 家具拥挤区
+03 侧向窄通道            08 多路径取舍区
+04 变高度低顶            09 恢复空间受限区
+05 倾斜或偏置低顶        10 遮挡与死胡同区
+
+交付：10 个可加载的 MuJoCo XML、共享 G1 assets、scenes.json 参数表、
+validation.json 起点几何检查、10 张斜视图、10 张俯视图、overview.png 总览。
+XML 使用相对 assets 路径，复制时须同时保留 assets 文件夹。
+在 MuJoCo 中查看固定姿态时加载名为 preview 的 keyframe。
+
+本轮检查：模型加载、G1 脚底对齐地面、起点不与障碍物穿插、起终点基础净空、
+离屏渲染、网页连接和场景切换。未运行控制器、训练或策略通过率测试。
+这些是独立的静态场景资产，尚未接入 CAT 训练采样、离线势场生成或动态障碍。
+尤其倾斜顶棚需要支持旋转几何的场生成流程，不能直接当作旧轴对齐 SceneBox 使用。
+局部挑战允许绕行；要强制训练某种动作，后续需另设采样范围与通过约束。
