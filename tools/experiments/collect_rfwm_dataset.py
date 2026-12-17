@@ -94,7 +94,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--archive",
         type=Path,
-        default=CODE / "runs/cat-traversal-robust-s20261194-v2",
+        default=CODE / "runs/g1-cat-paired-routes-20261120",
     )
     parser.add_argument("--assets-root", type=Path, required=True)
     parser.add_argument("--split", choices=("train_v2", "dev_v2"), required=True)
