@@ -221,23 +221,26 @@ class CatAmpEnv:
                 obstacle_entities.append(ent_name)
 
         sensors = []
-        if obstacle_entities:
+        obstacle_sensor_names: list[str] = []
+        for ent_name in obstacle_entities:
+            sname = f"amp_contact_{ent_name}"
             sensors.append(
                 ContactSensorCfg(
-                    name="amp_obstacle_contact",
+                    name=sname,
                     primary=ContactMatch(
                         mode="subtree", pattern="pelvis", entity="robot"
                     ),
                     secondary=ContactMatch(
                         mode="body",
                         pattern="box",
-                        entity=f"^({'|'.join(obstacle_entities)})$",
+                        entity=ent_name,
                     ),
                     fields=("found",),
                     reduce="none",
                     num_slots=1,
                 )
             )
+            obstacle_sensor_names.append(sname)
         cfg.scene.sensors = tuple(sensors)
         cfg.commands = {}
         cfg.curriculum = {}
@@ -273,7 +276,7 @@ class CatAmpEnv:
         self.state = state
         self.robot = self.native.scene["robot"]
         self.ctrl = self.native.amp_controller
-        self.has_obstacle_sensor = bool(obstacle_entities)
+        self.obstacle_sensor_names = tuple(obstacle_sensor_names)
         self.site_ids = torch.tensor(
             [self.robot.site_names.index(n) for n in G1_BODY_SCHEMA],
             dtype=torch.long,
@@ -380,13 +383,12 @@ class CatAmpEnv:
         amp_s_next = self._compute_amp_obs()
         obs, aux = self._query_field_and_obs()
 
-        if self.has_obstacle_sensor:
-            found = self.native.scene["amp_obstacle_contact"].data.found
-            obstacle_collision = found.flatten(1).any(dim=1)
-        else:
-            obstacle_collision = torch.zeros(
-                self.num_envs, dtype=torch.bool, device=self.device
-            )
+        obstacle_collision = torch.zeros(
+            self.num_envs, dtype=torch.bool, device=self.device
+        )
+        for sname in self.obstacle_sensor_names:
+            found = self.native.scene[sname].data.found
+            obstacle_collision |= found.flatten(1).any(dim=1)
 
         data = self.robot.data
         idx = self.ctrl.indices
