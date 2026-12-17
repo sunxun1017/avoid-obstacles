@@ -1,0 +1,483 @@
+"""Vectorized AMP-PPO trainer combining task rewards with AMP style prior."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+import torch
+from torch import Tensor, nn
+from torch.distributions import Normal
+
+from embodied_learning.algorithms.amp import (
+    AmpConfig,
+    AmpDiscriminator,
+    AmpReplayBuffer,
+    RunningFeatureNormalizer,
+)
+from embodied_learning.data.amp_motion_bank import AmpMotionBank
+
+
+class AmpVecEnv(Protocol):
+    """Minimal simulator-agnostic protocol for vectorized AMP-PPO training."""
+
+    num_envs: int
+    obs_dim: int
+    action_dim: int
+    device: torch.device
+
+    def reset(self) -> Tensor: ...
+
+    def step(
+        self, actions: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, dict[str, Any]]: ...
+
+
+@dataclass(frozen=True)
+class AmpPpoConfig:
+    """Hyperparameters for vectorized AMP-PPO training."""
+
+    iterations: int = 400
+    rollout_steps: int = 32
+    epochs: int = 5
+    mini_batches: int = 8
+    learning_rate: float = 3e-4
+    min_learning_rate: float = 1e-5
+    max_learning_rate: float = 3e-3
+    gamma: float = 0.99
+    lam: float = 0.95
+    clip_param: float = 0.2
+    entropy_coef: float = 0.005
+    value_loss_coef: float = 1.0
+    max_grad_norm: float = 1.0
+    desired_kl: float = 0.01
+    hidden_dims: tuple[int, ...] = (512, 256, 128)
+    init_noise_std: float = 0.8
+    save_interval: int = 50
+    seed: int = 42
+    amp: AmpConfig = field(default_factory=AmpConfig)
+
+    def __post_init__(self) -> None:
+        if self.iterations < 1 or self.rollout_steps < 2:
+            raise ValueError("iterations >= 1 and rollout_steps >= 2 required.")
+        if self.epochs < 1 or self.mini_batches < 1:
+            raise ValueError("epochs and mini_batches must be >= 1.")
+        if not math.isfinite(self.learning_rate) or self.learning_rate <= 0.0:
+            raise ValueError("learning_rate must be positive.")
+
+
+def _build_mlp(
+    in_dim: int, hidden_dims: tuple[int, ...], out_dim: int
+) -> nn.Sequential:
+    layers: list[nn.Module] = []
+    cur = in_dim
+    for h in hidden_dims:
+        layers.append(nn.Linear(cur, h))
+        layers.append(nn.ELU())
+        cur = h
+    layers.append(nn.Linear(cur, out_dim))
+    return nn.Sequential(*layers)
+
+
+class AmpActorCritic(nn.Module):
+    """MLP Actor-Critic with running observation normalization."""
+
+    def __init__(
+        self,
+        obs_dim: int,
+        action_dim: int,
+        hidden_dims: tuple[int, ...] = (512, 256, 128),
+        init_noise_std: float = 0.8,
+    ) -> None:
+        super().__init__()
+        self.obs_dim = obs_dim
+        self.action_dim = action_dim
+        self.obs_normalizer = RunningFeatureNormalizer(obs_dim)
+        self.actor = _build_mlp(obs_dim, hidden_dims, action_dim)
+        self.critic = _build_mlp(obs_dim, hidden_dims, 1)
+        self.log_std = nn.Parameter(
+            torch.full((action_dim,), math.log(init_noise_std), dtype=torch.float32)
+        )
+
+    def _dist(self, obs: Tensor) -> tuple[Normal, Tensor]:
+        norm_obs = self.obs_normalizer.normalize(obs)
+        mean = self.actor(norm_obs)
+        std = self.log_std.clamp(-3.0, 1.0).exp().expand_as(mean)
+        return Normal(mean, std), self.critic(norm_obs).squeeze(-1)
+
+    @torch.no_grad()
+    def act(self, obs: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        dist, value = self._dist(obs)
+        action = dist.sample()
+        log_prob = dist.log_prob(action).sum(dim=-1)
+        return action, log_prob, value, dist.mean, dist.stddev
+
+    @torch.no_grad()
+    def act_deterministic(self, obs: Tensor) -> Tensor:
+        norm_obs = self.obs_normalizer.normalize(obs)
+        return self.actor(norm_obs)
+
+    def evaluate(
+        self, obs: Tensor, actions: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        dist, value = self._dist(obs)
+        log_prob = dist.log_prob(actions).sum(dim=-1)
+        entropy = dist.entropy().sum(dim=-1)
+        return log_prob, entropy, value, dist.mean, dist.stddev
+
+
+def _save_amp_checkpoint(
+    path: Path,
+    *,
+    ac: AmpActorCritic,
+    ppo_opt: torch.optim.Optimizer,
+    disc: AmpDiscriminator,
+    disc_opt: torch.optim.Optimizer,
+    config: AmpPpoConfig,
+    completed_iterations: int,
+    env_steps: int,
+    git_head: str,
+    manifest_digest: str,
+    last_metrics: dict[str, float],
+    extra_metadata: dict[str, Any] | None = None,
+) -> None:
+    payload: dict[str, Any] = {
+        "schema": "amp_ppo_29dof_v1",
+        "obs_dim": ac.obs_dim,
+        "action_dim": ac.action_dim,
+        "hidden_dims": list(config.hidden_dims),
+        "actor_critic": ac.state_dict(),
+        "ppo_optimizer": ppo_opt.state_dict(),
+        "amp_discriminator": disc.state_dict(),
+        "amp_optimizer": disc_opt.state_dict(),
+        "config": asdict(config),
+        "completed_iterations": completed_iterations,
+        "environment_steps": env_steps,
+        "git_head": git_head,
+        "manifest_digest": manifest_digest,
+        "last_metrics": last_metrics,
+        "extra_metadata": extra_metadata or {},
+        "torch_rng": torch.get_rng_state(),
+        "cuda_rng": (
+            torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []
+        ),
+    }
+    tmp = path.with_suffix(".tmp")
+    torch.save(payload, tmp)
+    tmp.replace(path)
+
+
+def load_amp_policy(
+    checkpoint_path: str | Path, *, device: str | torch.device
+) -> tuple[AmpActorCritic, dict[str, Any]]:
+    """Load a trained AmpActorCritic checkpoint for deterministic evaluation."""
+    ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    ac = AmpActorCritic(
+        obs_dim=int(ckpt["obs_dim"]),
+        action_dim=int(ckpt["action_dim"]),
+        hidden_dims=tuple(ckpt["hidden_dims"]),
+    ).to(device)
+    ac.load_state_dict(ckpt["actor_critic"], strict=True)
+    ac.eval()
+    return ac, ckpt
+
+
+def train_amp_ppo(
+    env: AmpVecEnv,
+    motion_bank: AmpMotionBank,
+    config: AmpPpoConfig,
+    output_dir: Path,
+    *,
+    resume: Path | None = None,
+    git_head: str = "",
+    extra_metadata: dict[str, Any] | None = None,
+) -> Path:
+    """Run vectorized AMP-PPO training and persist checkpoints + metrics."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(config.seed)
+    device = env.device
+
+    ac = AmpActorCritic(
+        obs_dim=env.obs_dim,
+        action_dim=env.action_dim,
+        hidden_dims=config.hidden_dims,
+        init_noise_std=config.init_noise_std,
+    ).to(device)
+    ppo_opt = torch.optim.Adam(ac.parameters(), lr=config.learning_rate)
+
+    disc = AmpDiscriminator(config.amp).to(device)
+    disc_opt = torch.optim.Adam(
+        disc.parameters(),
+        lr=config.amp.discriminator_lr,
+        weight_decay=config.amp.weight_decay,
+    )
+    replay = AmpReplayBuffer(
+        capacity=config.amp.replay_buffer_size,
+        frame_dim=config.amp.frame_dim,
+        device=device,
+    )
+
+    start_iter = 0
+    env_steps = 0
+    if resume is not None:
+        ckpt = torch.load(resume, map_location=device, weights_only=False)
+        ac.load_state_dict(ckpt["actor_critic"], strict=True)
+        ppo_opt.load_state_dict(ckpt["ppo_optimizer"])
+        disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
+        disc_opt.load_state_dict(ckpt["amp_optimizer"])
+        start_iter = int(ckpt["completed_iterations"])
+        env_steps = int(ckpt["environment_steps"])
+        torch.set_rng_state(ckpt["torch_rng"].cpu())
+        if ckpt.get("cuda_rng"):
+            torch.cuda.set_rng_state_all([r.cpu() for r in ckpt["cuda_rng"]])
+
+    (output_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "config": asdict(config),
+                "git_head": git_head,
+                "manifest_digest": motion_bank.manifest_digest,
+                "extra_metadata": extra_metadata or {},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    t_steps = config.rollout_steps
+    n_envs = env.num_envs
+    obs = env.reset()
+    lr = config.learning_rate
+    t0 = time.perf_counter()
+    last_metrics: dict[str, float] = {}
+
+    obs_buf = torch.zeros((t_steps, n_envs, env.obs_dim), device=device)
+    act_buf = torch.zeros((t_steps, n_envs, env.action_dim), device=device)
+    logp_buf = torch.zeros((t_steps, n_envs), device=device)
+    val_buf = torch.zeros((t_steps, n_envs), device=device)
+    mean_buf = torch.zeros((t_steps, n_envs, env.action_dim), device=device)
+    std_buf = torch.zeros((t_steps, n_envs, env.action_dim), device=device)
+    rew_buf = torch.zeros((t_steps, n_envs), device=device)
+    done_buf = torch.zeros((t_steps, n_envs), device=device)
+
+    for it in range(start_iter, start_iter + config.iterations):
+        task_rew_sum = 0.0
+        style_rew_sum = 0.0
+        goal_hits = 0
+        collisions = 0
+        falls = 0
+        amp_t_list: list[Tensor] = []
+        amp_n_list: list[Tensor] = []
+
+        for step_idx in range(t_steps):
+            obs_buf[step_idx] = obs
+            ac.obs_normalizer.update(obs)
+            action, logp, val, mu, sd = ac.act(obs)
+            next_obs, task_rew, dones, infos = env.step(action)
+            env_steps += n_envs
+
+            amp_s_t = infos["amp_s_t"]
+            amp_s_next = infos["amp_s_next"]
+            amp_valid = infos.get("amp_valid", ~dones.bool())
+            style_rew = disc.predict_style_reward(amp_s_t, amp_s_next)
+            total_rew = disc.combine_rewards(task_rew, style_rew)
+
+            act_buf[step_idx] = action
+            logp_buf[step_idx] = logp
+            val_buf[step_idx] = val
+            mean_buf[step_idx] = mu
+            std_buf[step_idx] = sd
+            rew_buf[step_idx] = total_rew
+            done_buf[step_idx] = dones.to(dtype=torch.float32)
+
+            if amp_valid.any():
+                amp_t_list.append(amp_s_t[amp_valid].detach())
+                amp_n_list.append(amp_s_next[amp_valid].detach())
+
+            task_rew_sum += float(task_rew.mean().item())
+            style_rew_sum += float(style_rew.mean().item())
+            if "reached_goal" in infos:
+                goal_hits += int(infos["reached_goal"].sum().item())
+            if "obstacle_collision" in infos:
+                collisions += int(infos["obstacle_collision"].sum().item())
+            if "fall" in infos:
+                falls += int(infos["fall"].sum().item())
+            obs = next_obs
+
+        with torch.no_grad():
+            _, last_val = ac._dist(obs)
+            adv_buf = torch.zeros_like(rew_buf)
+            gae = torch.zeros(n_envs, device=device)
+            for t in reversed(range(t_steps)):
+                next_val = last_val if t == t_steps - 1 else val_buf[t + 1]
+                non_term = 1.0 - done_buf[t]
+                delta = rew_buf[t] + config.gamma * next_val * non_term - val_buf[t]
+                gae = delta + config.gamma * config.lam * non_term * gae
+                adv_buf[t] = gae
+            ret_buf = adv_buf + val_buf
+
+        flat_obs = obs_buf.reshape(-1, env.obs_dim)
+        flat_act = act_buf.reshape(-1, env.action_dim)
+        flat_logp = logp_buf.reshape(-1)
+        flat_val = val_buf.reshape(-1)
+        flat_adv = adv_buf.reshape(-1)
+        flat_ret = ret_buf.reshape(-1)
+        flat_mu = mean_buf.reshape(-1, env.action_dim)
+        flat_sd = std_buf.reshape(-1, env.action_dim)
+        flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std() + 1e-8)
+
+        total_batch = flat_obs.shape[0]
+        mb_size = max(1, total_batch // config.mini_batches)
+        pi_loss_acc = 0.0
+        vf_loss_acc = 0.0
+        kl_acc = 0.0
+        n_mb = 0
+
+        for _ in range(config.epochs):
+            perm = torch.randperm(total_batch, device=device)
+            for start in range(0, total_batch, mb_size):
+                idx = perm[start : start + mb_size]
+                new_logp, entropy, new_val, new_mu, new_sd = ac.evaluate(
+                    flat_obs[idx], flat_act[idx]
+                )
+                ratio = (new_logp - flat_logp[idx]).exp()
+                surr1 = -flat_adv[idx] * ratio
+                surr2 = -flat_adv[idx] * ratio.clamp(
+                    1.0 - config.clip_param, 1.0 + config.clip_param
+                )
+                pi_loss = torch.max(surr1, surr2).mean()
+
+                val_clipped = flat_val[idx] + (new_val - flat_val[idx]).clamp(
+                    -config.clip_param, config.clip_param
+                )
+                vf_loss = torch.max(
+                    (new_val - flat_ret[idx]).square(),
+                    (val_clipped - flat_ret[idx]).square(),
+                ).mean()
+                ent_loss = entropy.mean()
+                loss = (
+                    pi_loss
+                    + config.value_loss_coef * vf_loss
+                    - config.entropy_coef * ent_loss
+                )
+
+                ppo_opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(ac.parameters(), config.max_grad_norm)
+                ppo_opt.step()
+
+                with torch.no_grad():
+                    old_sd = flat_sd[idx].clamp_min(1e-6)
+                    new_sd_c = new_sd.clamp_min(1e-6)
+                    kl = (
+                        (
+                            torch.log(new_sd_c / old_sd)
+                            + (old_sd.square() + (flat_mu[idx] - new_mu).square())
+                            / (2.0 * new_sd_c.square())
+                            - 0.5
+                        )
+                        .sum(dim=-1)
+                        .mean()
+                    )
+                    kl_val = float(kl.item())
+                    if config.desired_kl > 0.0:
+                        if kl_val > config.desired_kl * 2.0:
+                            lr = max(config.min_learning_rate, lr / 1.5)
+                        elif kl_val < config.desired_kl * 0.5:
+                            lr = min(config.max_learning_rate, lr * 1.5)
+                        for group in ppo_opt.param_groups:
+                            group["lr"] = lr
+
+                pi_loss_acc += float(pi_loss.item())
+                vf_loss_acc += float(vf_loss.item())
+                kl_acc += kl_val
+                n_mb += 1
+
+        # Update AMP discriminator on policy replay + category-balanced expert bank.
+        if amp_t_list:
+            pol_t_all = torch.cat(amp_t_list, dim=0)
+            pol_n_all = torch.cat(amp_n_list, dim=0)
+            replay.insert(pol_t_all, pol_n_all)
+
+        disc_metrics: dict[str, float] = {}
+        if replay.size > 0:
+            bsz = min(config.amp.disc_batch_size, replay.size)
+            for _ in range(config.amp.disc_updates_per_iter):
+                pol_t, pol_n = replay.sample(bsz)
+                exp_t, exp_n = motion_bank.sample_transitions(
+                    bsz, category_weights=config.amp.category_weights
+                )
+                disc.normalizer.update(pol_t)
+                disc.normalizer.update(exp_t)
+                disc_loss, disc_metrics = disc.compute_loss(
+                    policy_s_t=pol_t,
+                    policy_s_next=pol_n,
+                    expert_s_t=exp_t,
+                    expert_s_next=exp_n,
+                )
+                disc_opt.zero_grad()
+                disc_loss.backward()
+                nn.utils.clip_grad_norm_(disc.parameters(), config.max_grad_norm)
+                disc_opt.step()
+
+        last_metrics = {
+            "iter": float(it + 1),
+            "env_steps": float(env_steps),
+            "elapsed_s": float(time.perf_counter() - t0),
+            "ppo/pi_loss": pi_loss_acc / max(n_mb, 1),
+            "ppo/vf_loss": vf_loss_acc / max(n_mb, 1),
+            "ppo/kl": kl_acc / max(n_mb, 1),
+            "ppo/lr": float(lr),
+            "reward/task_mean": task_rew_sum / t_steps,
+            "reward/style_mean": style_rew_sum / t_steps,
+            "events/goal_hits": float(goal_hits),
+            "events/collisions": float(collisions),
+            "events/falls": float(falls),
+            **disc_metrics,
+        }
+        if not all(math.isfinite(v) for v in last_metrics.values()):
+            raise RuntimeError(
+                f"Non-finite AMP-PPO metric at iter {it + 1}: {last_metrics}"
+            )
+
+        with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(last_metrics) + "\n")
+
+        if (it + 1) % config.save_interval == 0:
+            _save_amp_checkpoint(
+                output_dir / f"model_{it + 1}.pt",
+                ac=ac,
+                ppo_opt=ppo_opt,
+                disc=disc,
+                disc_opt=disc_opt,
+                config=config,
+                completed_iterations=it + 1,
+                env_steps=env_steps,
+                git_head=git_head,
+                manifest_digest=motion_bank.manifest_digest,
+                last_metrics=last_metrics,
+                extra_metadata=extra_metadata,
+            )
+
+    latest = output_dir / "latest.pt"
+    _save_amp_checkpoint(
+        latest,
+        ac=ac,
+        ppo_opt=ppo_opt,
+        disc=disc,
+        disc_opt=disc_opt,
+        config=config,
+        completed_iterations=start_iter + config.iterations,
+        env_steps=env_steps,
+        git_head=git_head,
+        manifest_digest=motion_bank.manifest_digest,
+        last_metrics=last_metrics,
+        extra_metadata=extra_metadata,
+    )
+    return latest

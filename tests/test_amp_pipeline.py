@@ -263,3 +263,95 @@ def test_whole_body_controller_and_amp_field_reward() -> None:
     terms = compute_amp_field_task_terms(AmpFieldRewardInputs(**base_inputs))
     rew = aggregate_amp_field_task_reward(terms, dt=0.02)
     assert float(rew[0].item()) > float(rew[1].item())
+
+
+def test_amp_ppo_train_and_resume_synthetic(tmp_path: Path) -> None:
+    from embodied_learning.algorithms.amp_ppo import (
+        AmpPpoConfig,
+        load_amp_policy,
+        train_amp_ppo,
+    )
+
+    class _DummyAmpEnv:
+        def __init__(self) -> None:
+            self.num_envs = 8
+            self.obs_dim = 16
+            self.action_dim = 6
+            self.device = torch.device("cpu")
+            self._step = 0
+
+        def reset(self) -> torch.Tensor:
+            self._step = 0
+            return torch.zeros(self.num_envs, self.obs_dim)
+
+        def step(self, actions: torch.Tensor):
+            self._step += 1
+            obs = torch.randn(self.num_envs, self.obs_dim)
+            rew = torch.ones(self.num_envs) * 0.2
+            dones = torch.zeros(self.num_envs, dtype=torch.bool)
+            if self._step % 5 == 0:
+                dones[0] = True
+            amp_t = torch.randn(self.num_envs, AMP_FRAME_DIM)
+            amp_n = amp_t + 0.05 * torch.randn(self.num_envs, AMP_FRAME_DIM)
+            return (
+                obs,
+                rew,
+                dones,
+                {
+                    "amp_s_t": amp_t,
+                    "amp_s_next": amp_n,
+                    "amp_valid": ~dones,
+                    "reached_goal": torch.zeros(self.num_envs, dtype=torch.bool),
+                    "obstacle_collision": torch.zeros(
+                        self.num_envs, dtype=torch.bool
+                    ),
+                    "fall": torch.zeros(self.num_envs, dtype=torch.bool),
+                },
+            )
+
+    s_t = torch.randn(64, AMP_FRAME_DIM)
+    s_n = s_t + 0.05 * torch.randn(64, AMP_FRAME_DIM)
+    cat_ids = torch.zeros(64, dtype=torch.int64)
+    bank = AmpMotionBank(
+        s_t=s_t,
+        s_next=s_n,
+        category_ids=cat_ids,
+        categories=("low_obstacle", "irregular", "overhead", "dodge", "locomotion"),
+        clips=(),
+        manifest_digest="test_digest",
+    )
+
+    env = _DummyAmpEnv()
+    cfg = AmpPpoConfig(
+        iterations=3,
+        rollout_steps=6,
+        epochs=2,
+        mini_batches=2,
+        hidden_dims=(32, 16),
+        save_interval=2,
+        amp=AmpConfig(disc_hidden_dims=(32, 16), disc_batch_size=16),
+    )
+    out1 = tmp_path / "run1"
+    ckpt1 = train_amp_ppo(env, bank, cfg, out1, git_head="abc123")
+    assert ckpt1.exists()
+    assert (out1 / "model_2.pt").exists()
+
+    ac, loaded = load_amp_policy(ckpt1, device="cpu")
+    assert loaded["completed_iterations"] == 3
+    assert loaded["git_head"] == "abc123"
+    det_act = ac.act_deterministic(torch.zeros(2, env.obs_dim))
+    assert det_act.shape == (2, env.action_dim)
+
+    out2 = tmp_path / "run2"
+    cfg2 = AmpPpoConfig(
+        iterations=2,
+        rollout_steps=6,
+        epochs=2,
+        mini_batches=2,
+        hidden_dims=(32, 16),
+        save_interval=2,
+        amp=AmpConfig(disc_hidden_dims=(32, 16), disc_batch_size=16),
+    )
+    ckpt2 = train_amp_ppo(env, bank, cfg2, out2, resume=ckpt1, git_head="abc123")
+    _, loaded2 = load_amp_policy(ckpt2, device="cpu")
+    assert loaded2["completed_iterations"] == 5
