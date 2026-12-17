@@ -243,8 +243,8 @@ def main() -> None:
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
-            style_reward_weight=0.5,
-            task_reward_weight=0.5,
+            style_reward_weight=0.06,
+            task_reward_weight=1.0,
             category_weights={
                 "low_obstacle": 0.30,
                 "overhead": 0.35,

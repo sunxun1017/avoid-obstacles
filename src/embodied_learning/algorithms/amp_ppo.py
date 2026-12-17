@@ -46,7 +46,7 @@ class AmpPpoConfig:
     epochs: int = 5
     mini_batches: int = 8
     learning_rate: float = 3e-4
-    min_learning_rate: float = 1e-5
+    min_learning_rate: float = 5e-5
     max_learning_rate: float = 3e-3
     gamma: float = 0.99
     lam: float = 0.95
@@ -54,7 +54,7 @@ class AmpPpoConfig:
     entropy_coef: float = 0.005
     value_loss_coef: float = 1.0
     max_grad_norm: float = 1.0
-    desired_kl: float = 0.01
+    desired_kl: float = 0.025
     hidden_dims: tuple[int, ...] = (512, 256, 128)
     init_noise_std: float = 0.8
     save_interval: int = 50

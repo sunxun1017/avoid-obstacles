@@ -15,7 +15,8 @@ import torch
 from torch import Tensor
 
 AMP_FIELD_TASK_SCALES: dict[str, float] = {
-    "root_field_progress": 2.0,
+    "alive_bonus": 1.0,
+    "root_field_progress": 3.0,
     "head_sdf_clearance": 1.5,
     "feet_sdf_clearance": 1.5,
     "hands_sdf_clearance": 0.5,
@@ -85,6 +86,7 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     collision_penalty = x.obstacle_collision.to(dtype=torch.float32)
 
     return {
+        "alive_bonus": torch.ones_like(root_field_progress),
         "root_field_progress": root_field_progress,
         "head_sdf_clearance": head_sdf_clearance,
         "feet_sdf_clearance": feet_sdf_clearance,
