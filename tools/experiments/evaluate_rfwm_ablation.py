@@ -54,6 +54,10 @@ from embodied_learning.tasks.cat_rfwm_adapter import (
     CatRFWMAdapter,
     RFWMAdapterConfig,
 )
+from embodied_learning.tasks.cat_risk_guidance import (
+    blend_guidance,
+    risk_weights,
+)
 
 SUPPORTED_ARMS = (
     "oracle_pf",
@@ -240,6 +244,7 @@ def _evaluate_arm(
 
     prev_xy = _root_pos_xyz(env)[:, :2].clone()
     prev_yaw = _root_yaw(env).clone()
+    prev_body_pos = state.last_positions.clone()
     has_prev = torch.zeros(total_envs, dtype=torch.bool, device=dev)
     active = np.ones(total_envs, dtype=bool)
     frames = []
@@ -282,8 +287,10 @@ def _evaluate_arm(
                 and ((step_idx - 20) % blackout_interval) < blackout_steps
             ):
                 is_scan = False
-            sensor_valid = torch.full(
-                (total_envs,), is_scan, dtype=torch.bool, device=dev
+            sensor_valid = (
+                torch.from_numpy(active).to(dev)
+                if is_scan
+                else torch.zeros(total_envs, dtype=torch.bool, device=dev)
             )
 
             if adapter is not None:
@@ -341,12 +348,48 @@ def _evaluate_arm(
                         capture_mask=sensor_valid,
                     )
                 query_res = local_eikonal.sample(state.last_positions, timestamp=ts)
-                gf_local = _rotate_to_yaw_frame(query_res.sample.guidance, curr_yaw)
-                bf_local = _rotate_to_yaw_frame(
-                    query_res.sample.sdf_gradient, curr_yaw
+                raw_gf = query_res.sample.guidance
+                raw_bf = query_res.sample.sdf_gradient
+                raw_sdf = query_res.sample.sdf
+                cmd = state.gait.last_command
+                bf_norm = raw_bf / (raw_bf.norm(dim=-1, keepdim=True) + 1e-6)
+                gf_norm = (
+                    raw_gf
+                    * (cmd[:, 0, None, None] > 0.5)
+                    / (raw_gf.norm(dim=-1, keepdim=True) + 1e-6)
                 )
+                if state.risk_guidance is not None:
+                    vel = torch.where(
+                        has_prev[:, None, None],
+                        (state.last_positions - prev_body_pos) / 0.02,
+                        torch.zeros_like(state.last_positions),
+                    )
+                    horizon = state.risk_guidance["horizon_s"]
+                    pred_res = local_eikonal.sample(
+                        state.last_positions + horizon * vel, timestamp=ts
+                    )
+                    alpha = risk_weights(
+                        raw_sdf,
+                        raw_bf,
+                        vel,
+                        pred_res.sample.sdf,
+                        state.risk_guidance,
+                    )
+                    gf_world = blend_guidance(
+                        gf_norm,
+                        cmd,
+                        alpha,
+                        state.risk_guidance,
+                        walk_direction=(
+                            state.gait.walk_vector if state.stop_transition else None
+                        ),
+                    )
+                else:
+                    gf_world = gf_norm
+                gf_local = _rotate_to_yaw_frame(gf_world, curr_yaw)
+                bf_local = _rotate_to_yaw_frame(bf_norm, curr_yaw)
                 field_77 = postprocess_predicted_field(
-                    pack_field_features(gf_local, bf_local, query_res.sample.sdf)
+                    pack_field_features(gf_local, bf_local, raw_sdf)
                 )
                 actor_162 = torch.cat((obs["actor"][:, :85], field_77), dim=-1)
                 policy_obs = TensorDict(
@@ -358,6 +401,7 @@ def _evaluate_arm(
 
             prev_xy = curr_xy.clone()
             prev_yaw = curr_yaw.clone()
+            prev_body_pos = state.last_positions.clone()
             has_prev.fill_(True)
 
             obs, _, done, _ = env.step(teacher.predict(policy_obs))
@@ -626,6 +670,11 @@ def main() -> None:
                 reference_initial = initial
             arm_rows[arm] = rows
             arm_summaries[arm] = _summarize_rows(cases, rows)
+            print(
+                f"[eval] split={args.split} arm={arm} "
+                f"overall={arm_summaries[arm]['overall']}",
+                flush=True,
+            )
 
         for arm in args.arms:
             if "oracle_pf" in arm_rows and arm != "oracle_pf":
