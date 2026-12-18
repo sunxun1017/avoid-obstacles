@@ -1,9 +1,8 @@
-"""29-DoF AMP + GPU potential field task rewards without upright-posture conflict.
+"""Minimalist AMP + GPU potential-field task rewards (Peng et al. 2021 style).
 
-Unlike 12-DoF CAT SOURCE_SCALES (which penalize knee flexion and waist bending
-via straight_knee / tracking_orientation / fixed chest_height), this module
-delegates natural whole-body posture to the AMP discriminator and focuses task
-rewards on field progress, multi-body SDF clearance, and actuation smoothness.
+Zero free rewards for standing still: posture and gait style are driven by the
+AMP discriminator, while task reward provides only directional field progress
+and sparse collision/near-intrusion penalties on the same [0, 1] scale as AMP.
 """
 
 from __future__ import annotations
@@ -15,18 +14,11 @@ import torch
 from torch import Tensor
 
 AMP_FIELD_TASK_SCALES: dict[str, float] = {
-    "alive_bonus": 1.0,
-    "root_field_progress": 3.0,
-    "head_sdf_clearance": 1.5,
-    "feet_sdf_clearance": 1.5,
-    "hands_sdf_clearance": 0.5,
-    "knees_sdf_clearance": 1.0,
-    "shoulders_sdf_clearance": 1.0,
-    "action_rate": -1e-2,
-    "action_accel": -2e-3,
-    "joint_torque": -1e-4,
-    "joint_limits": -1.5,
-    "collision_penalty": -5.0,
+    "field_forward_vel": 0.65,
+    "field_vel_track": 0.35,
+    "near_intrusion": -0.25,
+    "collision_penalty": -0.50,
+    "action_rate": -0.002,
 }
 
 
@@ -52,52 +44,44 @@ class AmpFieldRewardInputs:
     obstacle_collision: Tensor  # [B] bool or float in {0, 1}
 
 
-def _clearance_reward(sdf_m: Tensor, safe_margin_m: float) -> Tensor:
-    """Smooth clearance score in (0, 1] saturating above safe_margin_m."""
-    deficit = torch.clamp(safe_margin_m - sdf_m, min=0.0)
-    score = torch.exp(-4.0 * deficit.square() / max(safe_margin_m**2, 1e-4))
-    return score.mean(dim=-1) if score.ndim > 1 else score
-
-
 def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
-    """Compute individual 29-DoF task reward terms compatible with AMP style."""
-    desired_vel = x.root_field_dir_w * x.target_speed_m_s.unsqueeze(-1)
-    vel_err_sq = (x.root_vel_w[:, :2] - desired_vel[:, :2]).square().sum(dim=-1)
-    root_field_progress = torch.exp(-vel_err_sq / 0.25)
+    """Compute minimalist [0, 1]-scaled field progress and intrusion terms."""
+    dir_xy = x.root_field_dir_w[:, :2]
+    dir_norm = dir_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    unit_dir_xy = dir_xy / dir_norm
+    v_xy = x.root_vel_w[:, :2]
+    speed_target = x.target_speed_m_s.clamp_min(0.1)
 
-    head_sdf_clearance = _clearance_reward(x.head_sdf_m, safe_margin_m=0.14)
-    feet_sdf_clearance = _clearance_reward(x.feet_sdf_m, safe_margin_m=0.10)
-    hands_sdf_clearance = _clearance_reward(x.hands_sdf_m, safe_margin_m=0.10)
-    knees_sdf_clearance = _clearance_reward(x.knees_sdf_m, safe_margin_m=0.12)
-    shoulders_sdf_clearance = _clearance_reward(
-        x.shoulders_sdf_m, safe_margin_m=0.12
+    # Zero when standing still; +1.0 when moving along field at target speed.
+    proj_speed = (v_xy * unit_dir_xy).sum(dim=-1)
+    field_forward_vel = (proj_speed / speed_target).clamp(0.0, 1.2)
+
+    desired_vel_xy = unit_dir_xy * speed_target.unsqueeze(-1)
+    vel_err_sq = (v_xy - desired_vel_xy).square().sum(dim=-1)
+    # Subtract standing baseline so standing still gets ~0 instead of free credit.
+    raw_track = torch.exp(-vel_err_sq / 0.15)
+    stand_base = torch.exp(-speed_target.square() / 0.15)
+    field_vel_track = (
+        (raw_track - stand_base) / (1.0 - stand_base).clamp_min(1e-3)
+    ).clamp(0.0, 1.0)
+
+    # Strictly 0 in open space; activates only when body gets < 6 cm from obstacle.
+    min_sdf = torch.minimum(
+        x.head_sdf_m,
+        torch.minimum(
+            x.feet_sdf_m.min(dim=-1).values, x.knees_sdf_m.min(dim=-1).values
+        ),
     )
-
-    action_rate = (x.actions - x.last_actions).square().sum(dim=-1)
-    action_accel = (
-        (x.actions - 2.0 * x.last_actions + x.last_last_actions).square().sum(dim=-1)
-    )
-    joint_torque = x.torques.square().sum(dim=-1)
-
-    below = torch.clamp(x.soft_lower - x.joint_pos, min=0.0)
-    above = torch.clamp(x.joint_pos - x.soft_upper, min=0.0)
-    joint_limits = (below + above).sum(dim=-1)
-
+    near_intrusion = torch.clamp(0.06 - min_sdf, min=0.0) / 0.06
     collision_penalty = x.obstacle_collision.to(dtype=torch.float32)
+    action_rate = (x.actions - x.last_actions).square().mean(dim=-1)
 
     return {
-        "alive_bonus": torch.ones_like(root_field_progress),
-        "root_field_progress": root_field_progress,
-        "head_sdf_clearance": head_sdf_clearance,
-        "feet_sdf_clearance": feet_sdf_clearance,
-        "hands_sdf_clearance": hands_sdf_clearance,
-        "knees_sdf_clearance": knees_sdf_clearance,
-        "shoulders_sdf_clearance": shoulders_sdf_clearance,
-        "action_rate": action_rate,
-        "action_accel": action_accel,
-        "joint_torque": joint_torque,
-        "joint_limits": joint_limits,
+        "field_forward_vel": field_forward_vel,
+        "field_vel_track": field_vel_track,
+        "near_intrusion": near_intrusion,
         "collision_penalty": collision_penalty,
+        "action_rate": action_rate,
     }
 
 
@@ -107,10 +91,10 @@ def aggregate_amp_field_task_reward(
     *,
     dt: float = 0.02,
 ) -> Tensor:
-    """Aggregate weighted task reward terms per control step."""
+    """Aggregate minimalist task reward on the same [0, 1] scale as AMP style."""
     if set(terms) != set(scales) or not math.isfinite(dt) or dt <= 0.0:
         raise ValueError("AMP task reward terms/scales mismatch or invalid dt.")
     total = sum(
         torch.where(torch.isfinite(v), v, 0.0) * scales[k] for k, v in terms.items()
     )
-    return (total * dt).clamp(0.0, 100.0)
+    return total.clamp(-1.0, 1.5)

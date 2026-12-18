@@ -137,6 +137,11 @@ def evaluate_policy(
         )
         try:
             obs = env.reset()
+            x0 = (
+                env.robot.data.root_link_pos_w[:, 0]
+                - env.native.scene.env_origins[:, 0]
+            ).clone()
+            max_x = x0.clone()
             done_ever = torch.zeros(
                 num_episodes_per_scene, dtype=torch.bool, device=device
             )
@@ -149,6 +154,11 @@ def evaluate_policy(
                 act = ac.act_deterministic(obs)
                 obs, _, dones, infos = env.step(act)
                 active = ~done_ever
+                x_now = (
+                    env.robot.data.root_link_pos_w[:, 0]
+                    - env.native.scene.env_origins[:, 0]
+                )
+                max_x = torch.where(active, torch.maximum(max_x, x_now), max_x)
                 collided |= active & infos["obstacle_collision"]
                 fell |= active & infos["fall"]
                 reached |= active & infos["reached_goal"]
@@ -166,6 +176,7 @@ def evaluate_policy(
                 "reached_goal": int(reached.sum().item()),
                 "collision": int(collided.sum().item()),
                 "fall": int(fell.sum().item()),
+                "forward_dx_median": float((max_x - x0).median().item()),
                 "min_head_z_median": float(min_head_z.median().item()),
             }
         finally:
@@ -243,8 +254,11 @@ def main() -> None:
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
-            style_reward_weight=0.06,
-            task_reward_weight=1.0,
+            style_reward_weight=0.5,
+            task_reward_weight=0.5,
+            discriminator_lr=5e-5,
+            disc_batch_size=1024,
+            disc_updates_per_iter=1,
             category_weights={
                 "low_obstacle": 0.30,
                 "overhead": 0.35,
