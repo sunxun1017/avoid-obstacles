@@ -260,10 +260,10 @@ def main() -> None:
             disc_batch_size=1024,
             disc_updates_per_iter=1,
             category_weights={
-                "low_obstacle": 0.30,
-                "overhead": 0.35,
+                "low_obstacle": 0.45,
+                "locomotion": 0.30,
+                "overhead": 0.15,
                 "dodge": 0.10,
-                "locomotion": 0.25,
             },
         ),
     )

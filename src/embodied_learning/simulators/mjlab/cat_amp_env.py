@@ -426,6 +426,7 @@ class CatAmpEnv:
         )
 
         reached_goal = aux["goal_dist"] <= self.options.goal_radius_m
+        task_reward = task_reward + 2.0 * reached_goal.to(dtype=torch.float32)
         fall = (aux["pelvis_z"] < self.options.fall_pelvis_z_m) | (
             data.projected_gravity_b[:, 2] > self.options.fall_gravity_z_max
         )

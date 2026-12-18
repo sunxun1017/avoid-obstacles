@@ -16,8 +16,8 @@ from torch import Tensor
 AMP_FIELD_TASK_SCALES: dict[str, float] = {
     "field_forward_vel": 0.65,
     "field_vel_track": 0.35,
-    "near_intrusion": -0.25,
-    "collision_penalty": -0.50,
+    "near_intrusion": -0.40,
+    "collision_penalty": -1.00,
     "action_rate": -0.02,
     "action_accel": -0.005,
     "joint_torque": -2e-5,
@@ -67,14 +67,18 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
         (raw_track - stand_base) / (1.0 - stand_base).clamp_min(1e-3)
     ).clamp(0.0, 1.0)
 
-    # Strictly 0 in open space; activates only when body gets < 6 cm from obstacle.
-    min_sdf = torch.minimum(
-        x.head_sdf_m,
-        torch.minimum(
-            x.feet_sdf_m.min(dim=-1).values, x.knees_sdf_m.min(dim=-1).values
-        ),
+    # Strictly 0 in open space; activates when head/knees < 6 cm or feet < 10 cm.
+    head_knee_intrusion = (
+        torch.clamp(
+            0.06 - torch.minimum(x.head_sdf_m, x.knees_sdf_m.min(dim=-1).values),
+            min=0.0,
+        )
+        / 0.06
     )
-    near_intrusion = torch.clamp(0.06 - min_sdf, min=0.0) / 0.06
+    foot_intrusion = (
+        torch.clamp(0.10 - x.feet_sdf_m.min(dim=-1).values, min=0.0) / 0.10
+    )
+    near_intrusion = torch.maximum(head_knee_intrusion, foot_intrusion)
     collision_penalty = x.obstacle_collision.to(dtype=torch.float32)
     action_rate = (x.actions - x.last_actions).square().mean(dim=-1)
     action_accel = (
