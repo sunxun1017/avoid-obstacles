@@ -7,6 +7,7 @@ world-space key-body positions and XY/yaw-invariant 83-dim AMP observations.
 from __future__ import annotations
 
 import argparse
+import pickle
 from pathlib import Path
 
 import numpy as np
@@ -197,20 +198,61 @@ def compute_fk_amp_clip(
     }
 
 
+def load_gmr_pkl(
+    pkl_path: Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Load a GMR retargeted G1 .pkl clip (root_pos, root_rot xyzw, dof_pos, fps)."""
+    with pkl_path.open("rb") as f:
+        data = pickle.load(f)
+    root_pos = np.asarray(data["root_pos"], dtype=np.float32)
+    root_rot = np.asarray(data["root_rot"], dtype=np.float32)
+    if root_rot.shape[-1] != 4:
+        raise ValueError(
+            f"Unexpected root_rot shape in {pkl_path}: {root_rot.shape}"
+        )
+    root_quat_wxyz = np.concatenate([root_rot[:, 3:4], root_rot[:, 0:3]], axis=-1)
+    root_quat_wxyz /= np.linalg.norm(root_quat_wxyz, axis=-1, keepdims=True).clip(
+        min=1e-8
+    )
+    joint_pos = np.asarray(data["dof_pos"], dtype=np.float32)
+    if joint_pos.shape[1] != 29:
+        raise ValueError(f"Expected 29 DoF in {pkl_path}, got {joint_pos.shape}.")
+    fps = float(data.get("fps", 30.0))
+    return root_pos, root_quat_wxyz, joint_pos, fps
+
+
+def _is_excluded(stem: str, exclude_prefixes: tuple[str, ...]) -> bool:
+    lower = stem.lower()
+    return any(lower.startswith(p.lower()) for p in exclude_prefixes if p)
+
+
 def build_from_lafan_csv_dir(
     csv_dir: Path,
     output_dir: Path,
     *,
+    gmr_pkl_dir: Path | None = None,
+    exclude_prefixes: tuple[str, ...] = ("dance", "fallandgetup"),
     src_fps: float = 30.0,
     dst_fps: float = 50.0,
     max_clips: int | None = None,
 ) -> Path:
-    """Convert all G1 CSV clips in csv_dir into a standardized AMP bank."""
-    csv_files = sorted(csv_dir.glob("*.csv"))
+    """Convert clean G1 CSV and optional GMR .pkl clips into a 50 Hz AMP bank."""
+    csv_files = [
+        p
+        for p in sorted(csv_dir.glob("*.csv"))
+        if not _is_excluded(p.stem, exclude_prefixes)
+    ]
+    pkl_files: list[Path] = []
+    if gmr_pkl_dir is not None and gmr_pkl_dir.is_dir():
+        pkl_files = [
+            p
+            for p in sorted(gmr_pkl_dir.glob("*.pkl"))
+            if not _is_excluded(p.stem, exclude_prefixes)
+        ]
     if max_clips is not None:
         csv_files = csv_files[:max_clips]
-    if not csv_files:
-        raise FileNotFoundError(f"No .csv files found in {csv_dir}")
+    if not csv_files and not pkl_files:
+        raise FileNotFoundError(f"No matching .csv or .pkl files in {csv_dir}")
 
     clips_meta: list[AmpClipMetadata] = []
     clips_dir = output_dir / "clips"
@@ -238,6 +280,28 @@ def build_from_lafan_csv_dir(
             )
         )
 
+    for pkl_path in pkl_files:
+        root_pos, root_quat, q, pkl_fps = load_gmr_pkl(pkl_path)
+        root_pos, root_quat, q = resample_trajectory(
+            root_pos, root_quat, q, src_fps=pkl_fps, dst_fps=dst_fps
+        )
+        arrays = compute_fk_amp_clip(root_pos, root_quat, q, fps=dst_fps)
+        category, contact_type = classify_lafan_clip(pkl_path.stem)
+        rel_path = Path("clips") / f"{pkl_path.stem}.npz"
+        save_amp_clip_npz(output_dir / rel_path, fps=dst_fps, **arrays)
+        clips_meta.append(
+            AmpClipMetadata(
+                clip_id=pkl_path.stem,
+                path=rel_path.as_posix(),
+                category=category,
+                contact_type=contact_type,
+                num_frames=int(arrays["amp_obs"].shape[0]),
+                fps=dst_fps,
+                source="Ubisoft_LAFAN1_GMR",
+                license="research",
+            )
+        )
+
     manifest_path = output_dir / "manifest.json"
     digest = write_amp_manifest(manifest_path, clips_meta)
     print(
@@ -250,14 +314,26 @@ def build_from_lafan_csv_dir(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv-dir", type=Path, required=True)
+    parser.add_argument("--gmr-pkl-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--exclude-prefixes",
+        type=str,
+        default="dance,fallandgetup",
+        help="Comma-separated filename prefixes to exclude.",
+    )
     parser.add_argument("--src-fps", type=float, default=30.0)
     parser.add_argument("--dst-fps", type=float, default=50.0)
     parser.add_argument("--max-clips", type=int, default=None)
     args = parser.parse_args()
+    excludes = tuple(
+        x.strip() for x in args.exclude_prefixes.split(",") if x.strip()
+    )
     build_from_lafan_csv_dir(
         args.csv_dir,
         args.output_dir,
+        gmr_pkl_dir=args.gmr_pkl_dir,
+        exclude_prefixes=excludes,
         src_fps=args.src_fps,
         dst_fps=args.dst_fps,
         max_clips=args.max_clips,

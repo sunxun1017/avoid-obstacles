@@ -18,7 +18,9 @@ AMP_FIELD_TASK_SCALES: dict[str, float] = {
     "field_vel_track": 0.35,
     "near_intrusion": -0.25,
     "collision_penalty": -0.50,
-    "action_rate": -0.002,
+    "action_rate": -0.02,
+    "action_accel": -0.005,
+    "joint_torque": -2e-5,
 }
 
 
@@ -75,6 +77,12 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     near_intrusion = torch.clamp(0.06 - min_sdf, min=0.0) / 0.06
     collision_penalty = x.obstacle_collision.to(dtype=torch.float32)
     action_rate = (x.actions - x.last_actions).square().mean(dim=-1)
+    action_accel = (
+        (x.actions - 2.0 * x.last_actions + x.last_last_actions)
+        .square()
+        .mean(dim=-1)
+    )
+    joint_torque = x.torques.square().mean(dim=-1)
 
     return {
         "field_forward_vel": field_forward_vel,
@@ -82,6 +90,8 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
         "near_intrusion": near_intrusion,
         "collision_penalty": collision_penalty,
         "action_rate": action_rate,
+        "action_accel": action_accel,
+        "joint_torque": joint_torque,
     }
 
 
