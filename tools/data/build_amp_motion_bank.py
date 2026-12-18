@@ -226,17 +226,79 @@ def _is_excluded(stem: str, exclude_prefixes: tuple[str, ...]) -> bool:
     return any(lower.startswith(p.lower()) for p in exclude_prefixes if p)
 
 
+def extract_clean_segments(
+    arrays: dict[str, np.ndarray],
+    *,
+    min_root_z: float = 0.45,
+    max_joint_vel: float = 25.0,
+    min_len: int = 30,
+    window_len: int = 150,
+) -> list[dict[str, np.ndarray]]:
+    """Split a clip into physically valid, contiguous sub-clips (no stitching)."""
+    root_z = arrays["root_pos_w"][:, 2]
+    max_dq = np.max(np.abs(arrays["joint_vel"]), axis=-1)
+    finite = np.all(np.isfinite(arrays["amp_obs"]), axis=-1)
+    valid = finite & (root_z >= min_root_z) & (max_dq <= max_joint_vel)
+
+    segments: list[dict[str, np.ndarray]] = []
+    n = len(valid)
+    i = 0
+    while i < n:
+        if not valid[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and valid[j]:
+            j += 1
+        start = i
+        while j - start >= min_len:
+            end = min(start + window_len, j)
+            if j - end < min_len:
+                end = j
+            segments.append({k: v[start:end] for k, v in arrays.items()})
+            start = end
+        i = j
+    return segments
+
+
+def classify_segment_kinematics(
+    amp_obs: np.ndarray, joint_pos: np.ndarray, stem: str
+) -> tuple[str, str]:
+    """Classify a clean contiguous segment by measured physical kinematics."""
+    root_z = amp_obs[:, 58]
+    torso_z_b = amp_obs[:, 82]
+    grav_z = amp_obs[:, 61]
+    head_z = root_z + torso_z_b + 0.40 * np.clip(-grav_z, 0.0, 1.0)
+    waist_pitch_deg = np.degrees(joint_pos[:, 14])
+    foot_diff = np.abs(amp_obs[:, 70] - amp_obs[:, 73])
+    vy = np.abs(amp_obs[:, 63])
+
+    if (
+        float(np.percentile(head_z, 25)) < 1.16
+        and float(np.percentile(waist_pitch_deg, 75)) > 15.0
+    ):
+        return "overhead", "bipedal"
+    if float(np.percentile(foot_diff, 95)) > 0.18:
+        return "low_obstacle", "bipedal"
+    if float(np.percentile(vy, 95)) > 0.75:
+        return "dodge", "bipedal"
+    return classify_lafan_clip(stem)
+
+
 def build_from_lafan_csv_dir(
     csv_dir: Path,
     output_dir: Path,
     *,
     gmr_pkl_dir: Path | None = None,
-    exclude_prefixes: tuple[str, ...] = ("dance", "fallandgetup"),
+    exclude_prefixes: tuple[str, ...] = ("dance", "fallandgetup", "aiming"),
     src_fps: float = 30.0,
     dst_fps: float = 50.0,
+    min_root_z: float = 0.45,
+    max_joint_vel: float = 25.0,
+    window_len: int = 150,
     max_clips: int | None = None,
 ) -> Path:
-    """Convert clean G1 CSV and optional GMR .pkl clips into a 50 Hz AMP bank."""
+    """Convert clean G1 CSV and GMR .pkl clips into a physically cleaned AMP bank."""
     csv_files = [
         p
         for p in sorted(csv_dir.glob("*.csv"))
@@ -258,54 +320,51 @@ def build_from_lafan_csv_dir(
     clips_dir = output_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
-    for csv_path in csv_files:
-        root_pos, root_quat, q = load_lafan_g1_csv(csv_path)
-        root_pos, root_quat, q = resample_trajectory(
-            root_pos, root_quat, q, src_fps=src_fps, dst_fps=dst_fps
-        )
-        arrays = compute_fk_amp_clip(root_pos, root_quat, q, fps=dst_fps)
-        category, contact_type = classify_lafan_clip(csv_path.stem)
-        rel_path = Path("clips") / f"{csv_path.stem}.npz"
-        save_amp_clip_npz(output_dir / rel_path, fps=dst_fps, **arrays)
-        clips_meta.append(
-            AmpClipMetadata(
-                clip_id=csv_path.stem,
-                path=rel_path.as_posix(),
-                category=category,
-                contact_type=contact_type,
-                num_frames=int(arrays["amp_obs"].shape[0]),
-                fps=dst_fps,
-                source="LAFAN1_Retargeting_Dataset",
-                license="research",
-            )
-        )
+    sources: list[tuple[Path, str]] = [
+        *((p, "LAFAN1_Retargeting_Dataset") for p in csv_files),
+        *((p, "Ubisoft_LAFAN1_GMR") for p in pkl_files),
+    ]
 
-    for pkl_path in pkl_files:
-        root_pos, root_quat, q, pkl_fps = load_gmr_pkl(pkl_path)
+    for src_path, source_name in sources:
+        if src_path.suffix == ".csv":
+            root_pos, root_quat, q = load_lafan_g1_csv(src_path)
+            in_fps = src_fps
+        else:
+            root_pos, root_quat, q, in_fps = load_gmr_pkl(src_path)
         root_pos, root_quat, q = resample_trajectory(
-            root_pos, root_quat, q, src_fps=pkl_fps, dst_fps=dst_fps
+            root_pos, root_quat, q, src_fps=in_fps, dst_fps=dst_fps
         )
         arrays = compute_fk_amp_clip(root_pos, root_quat, q, fps=dst_fps)
-        category, contact_type = classify_lafan_clip(pkl_path.stem)
-        rel_path = Path("clips") / f"{pkl_path.stem}.npz"
-        save_amp_clip_npz(output_dir / rel_path, fps=dst_fps, **arrays)
-        clips_meta.append(
-            AmpClipMetadata(
-                clip_id=pkl_path.stem,
-                path=rel_path.as_posix(),
-                category=category,
-                contact_type=contact_type,
-                num_frames=int(arrays["amp_obs"].shape[0]),
-                fps=dst_fps,
-                source="Ubisoft_LAFAN1_GMR",
-                license="research",
-            )
+        segments = extract_clean_segments(
+            arrays,
+            min_root_z=min_root_z,
+            max_joint_vel=max_joint_vel,
+            window_len=window_len,
         )
+        for seg_idx, seg in enumerate(segments):
+            category, contact_type = classify_segment_kinematics(
+                seg["amp_obs"], seg["joint_pos"], src_path.stem
+            )
+            clip_id = f"{src_path.stem}_seg{seg_idx:03d}"
+            rel_path = Path("clips") / f"{clip_id}.npz"
+            save_amp_clip_npz(output_dir / rel_path, fps=dst_fps, **seg)
+            clips_meta.append(
+                AmpClipMetadata(
+                    clip_id=clip_id,
+                    path=rel_path.as_posix(),
+                    category=category,
+                    contact_type=contact_type,
+                    num_frames=int(seg["amp_obs"].shape[0]),
+                    fps=dst_fps,
+                    source=source_name,
+                    license="research",
+                )
+            )
 
     manifest_path = output_dir / "manifest.json"
     digest = write_amp_manifest(manifest_path, clips_meta)
     print(
-        f"Built {len(clips_meta)} AMP clips -> {manifest_path} "
+        f"Built {len(clips_meta)} clean AMP segments -> {manifest_path} "
         f"(sha256={digest[:12]})"
     )
     return manifest_path
@@ -319,11 +378,14 @@ def main() -> None:
     parser.add_argument(
         "--exclude-prefixes",
         type=str,
-        default="dance,fallandgetup",
+        default="dance,fallandgetup,aiming",
         help="Comma-separated filename prefixes to exclude.",
     )
     parser.add_argument("--src-fps", type=float, default=30.0)
     parser.add_argument("--dst-fps", type=float, default=50.0)
+    parser.add_argument("--min-root-z", type=float, default=0.45)
+    parser.add_argument("--max-joint-vel", type=float, default=25.0)
+    parser.add_argument("--window-len", type=int, default=150)
     parser.add_argument("--max-clips", type=int, default=None)
     args = parser.parse_args()
     excludes = tuple(
@@ -336,6 +398,9 @@ def main() -> None:
         exclude_prefixes=excludes,
         src_fps=args.src_fps,
         dst_fps=args.dst_fps,
+        min_root_z=args.min_root_z,
+        max_joint_vel=args.max_joint_vel,
+        window_len=args.window_len,
         max_clips=args.max_clips,
     )
 
