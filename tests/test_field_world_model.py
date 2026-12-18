@@ -1,3 +1,5 @@
+import math
+
 import torch
 from torch import nn
 
@@ -16,6 +18,7 @@ from embodied_learning.policies.field_world_model import (
     build_sequence_targets,
     compute_rfwm_loss,
     extend_mlp_first_layer,
+    load_rfwm_config,
     pack_field_features,
     postprocess_predicted_field,
     unpack_field_features,
@@ -114,8 +117,20 @@ def test_field_pack_unpack_matches_cat_observation() -> None:
     post = postprocess_predicted_field(raw)
     _, post_bf, post_sdf = unpack_field_features(post)
     assert (post_sdf <= 0.5).all() and (post_sdf >= -1.0).all()
-    assert torch.allclose(post_bf[:, 0], torch.ones(2, 3))
+    assert torch.allclose(
+        post_bf[:, 0], torch.full((2, 3), 1.0 / math.sqrt(3.0)), atol=1e-5
+    )
     assert torch.allclose(post_bf[:, 1:], torch.zeros(2, 10, 3))
+
+    zero_bf_raw = pack_field_features(gf[:2], torch.zeros(2, 11, 3), far_sdf)
+    zero_bf_post = postprocess_predicted_field(zero_bf_raw)
+    _, z_bf, _ = unpack_field_features(zero_bf_post)
+    assert torch.isfinite(z_bf).all()
+    assert torch.allclose(z_bf, torch.zeros(2, 11, 3))
+
+    assert RFWMConfig().max_sensor_age_steps == 20
+    legacy_cfg = load_rfwm_config({"ablation_mode": "full_rfwm"})
+    assert legacy_cfg.max_sensor_age_steps == 10
 
 
 def test_rfwm_param_budget_and_step_sequence_parity() -> None:

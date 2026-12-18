@@ -24,6 +24,7 @@ from train_p2a_hurdle_expert import (
     build_split_env,
     prepare_split_assets,
 )
+from train_rfwm_stage_a import atomic_torch_save
 
 from embodied_learning.perception.local_sensor_encoding import (
     compute_local_goal_features,
@@ -31,8 +32,9 @@ from embodied_learning.perception.local_sensor_encoding import (
     encode_lidar_range_image,
 )
 from embodied_learning.policies.field_world_model import (
+    DEFAULT_MAX_SENSOR_AGE_STEPS,
     RecurrentFieldWorldModel,
-    RFWMConfig,
+    load_rfwm_config,
 )
 from embodied_learning.simulators.mjlab.cat_sensors import (
     CatSensorReader,
@@ -74,7 +76,7 @@ def _root_pos_xy(env) -> torch.Tensor:
 
 def _load_rfwm(ckpt_path: Path, device: str) -> RecurrentFieldWorldModel:
     saved = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = RFWMConfig(**saved["config"])
+    cfg = load_rfwm_config(saved["config"])
     model = RecurrentFieldWorldModel(cfg).to(device)
     model.load_state_dict(saved["model_state"])
     model.eval()
@@ -87,6 +89,81 @@ def _sample_interval(
     if low >= high:
         return torch.full(shape, low, dtype=torch.long, device=device)
     return torch.randint(low, high + 1, shape, dtype=torch.long, device=device)
+
+
+def advance_scan_schedule(
+    *,
+    has_prev: torch.Tensor,
+    ticks_to_next_scan: torch.Tensor,
+    blackout_remaining: torch.Tensor,
+    steps_since_scan: torch.Tensor,
+    scan_period_min: int,
+    scan_period_max: int,
+    scan_drop_prob: float,
+    blackout_prob: float,
+    blackout_min_steps: int,
+    blackout_max_steps: int,
+    max_sensor_age_steps: int,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    """Advance 50 Hz lidar timing with true full-period drops and blackouts."""
+    dev = has_prev.device
+    n_envs = has_prev.shape[0]
+    due = (~has_prev) | (ticks_to_next_scan <= 0)
+
+    if blackout_prob > 0.0:
+        can_blackout = due & has_prev & (blackout_remaining <= 0)
+        if can_blackout.any():
+            trig = can_blackout & (torch.rand(n_envs, device=dev) < blackout_prob)
+            if trig.any():
+                sampled_bo = _sample_interval(
+                    blackout_min_steps,
+                    blackout_max_steps,
+                    (n_envs,),
+                    dev,
+                )
+                blackout_remaining = torch.where(
+                    trig, sampled_bo, blackout_remaining
+                )
+
+    if scan_drop_prob > 0.0:
+        drop = (
+            due
+            & has_prev
+            & (blackout_remaining <= 0)
+            & (torch.rand(n_envs, device=dev) < scan_drop_prob)
+        )
+    else:
+        drop = torch.zeros(n_envs, dtype=torch.bool, device=dev)
+
+    sensor_valid = due & (~drop) & (blackout_remaining <= 0)
+    next_wait = (
+        _sample_interval(scan_period_min, scan_period_max, (n_envs,), dev) - 1
+    ).clamp_min(0)
+    ticks_to_next_scan = torch.where(
+        due, next_wait, (ticks_to_next_scan - 1).clamp_min(0)
+    )
+    steps_since_scan = torch.where(
+        sensor_valid,
+        torch.zeros_like(steps_since_scan),
+        steps_since_scan + 1,
+    )
+    sensor_age = (steps_since_scan.float() / float(max_sensor_age_steps)).clamp(
+        0.0, 1.0
+    )
+    blackout_remaining = (blackout_remaining - 1).clamp_min(0)
+    return (
+        sensor_valid,
+        sensor_age,
+        steps_since_scan,
+        ticks_to_next_scan,
+        blackout_remaining,
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -108,6 +185,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scan-period-min", type=int, default=4)
     parser.add_argument("--scan-period-max", type=int, default=8)
     parser.add_argument("--scan-drop-prob", type=float, default=0.10)
+    parser.add_argument("--blackout-prob", type=float, default=0.0)
+    parser.add_argument("--blackout-min-steps", type=int, default=10)
+    parser.add_argument("--blackout-max-steps", type=int, default=16)
+    parser.add_argument(
+        "--max-sensor-age-steps",
+        type=int,
+        default=DEFAULT_MAX_SENSOR_AGE_STEPS,
+    )
+    parser.add_argument("--min-free-gb", type=float, default=2.0)
     parser.add_argument("--max-range", type=float, default=5.0)
     parser.add_argument("--rfwm-checkpoint", type=Path, default=None)
     parser.add_argument("--beta", type=float, default=1.0)
@@ -147,7 +233,7 @@ def main() -> None:
                 num_envs=args.num_envs,
                 device=args.device,
                 config=RFWMAdapterConfig(
-                    max_sensor_age_steps=max(args.scan_period_max, 10),
+                    max_sensor_age_steps=rfwm.config.max_sensor_age_steps,
                     deterministic=True,
                 ),
             )
@@ -178,10 +264,11 @@ def main() -> None:
         prev_xy = _root_pos_xy(env).clone()
         prev_yaw = _root_yaw(env).clone()
         has_prev = torch.zeros(n_envs, dtype=torch.bool, device=dev)
-        steps_since_scan = torch.full((n_envs,), 10, dtype=torch.long, device=dev)
-        next_period = _sample_interval(
-            args.scan_period_min, args.scan_period_max, (n_envs,), dev
+        steps_since_scan = torch.full(
+            (n_envs,), args.max_sensor_age_steps, dtype=torch.long, device=dev
         )
+        ticks_to_next_scan = torch.zeros(n_envs, dtype=torch.long, device=dev)
+        blackout_remaining = torch.zeros(n_envs, dtype=torch.long, device=dev)
         use_oracle = torch.rand(n_envs, device=dev) < args.beta
 
         scan_frames: list[torch.Tensor] = []
@@ -212,21 +299,25 @@ def main() -> None:
                 critic_250 = obs["critic"]
                 proprio = torch.cat((actor_162[:, :85], goal_feats), dim=-1)
 
-                due = (~has_prev) | (steps_since_scan >= next_period)
-                if args.scan_drop_prob > 0.0:
-                    drop = (
-                        torch.rand(n_envs, device=dev) < args.scan_drop_prob
-                    ) & has_prev
-                    sensor_valid = due & ~drop
-                else:
-                    sensor_valid = due
-
-                steps_since_scan = torch.where(
+                (
                     sensor_valid,
-                    torch.zeros_like(steps_since_scan),
-                    steps_since_scan + 1,
+                    sensor_age,
+                    steps_since_scan,
+                    ticks_to_next_scan,
+                    blackout_remaining,
+                ) = advance_scan_schedule(
+                    has_prev=has_prev,
+                    ticks_to_next_scan=ticks_to_next_scan,
+                    blackout_remaining=blackout_remaining,
+                    steps_since_scan=steps_since_scan,
+                    scan_period_min=args.scan_period_min,
+                    scan_period_max=args.scan_period_max,
+                    scan_drop_prob=args.scan_drop_prob,
+                    blackout_prob=args.blackout_prob,
+                    blackout_min_steps=args.blackout_min_steps,
+                    blackout_max_steps=args.blackout_max_steps,
+                    max_sensor_age_steps=args.max_sensor_age_steps,
                 )
-                sensor_age = (steps_since_scan.float() / 10.0).clamp(0.0, 1.0)
 
                 lidar_img: torch.Tensor | None = None
                 step_scan_idx = torch.full((n_envs,), -1, dtype=torch.int32)
@@ -247,12 +338,6 @@ def main() -> None:
                         scan_frames.append(frames_cpu[offset])
                         step_scan_idx[slot] = base_idx + offset
                     total_scans += len(valid_slots)
-                    next_period[valid_slots] = _sample_interval(
-                        args.scan_period_min,
-                        args.scan_period_max,
-                        (len(valid_slots),),
-                        dev,
-                    )
 
                 if adapter is not None:
                     pred_actor_162, _ = adapter.step(
@@ -346,7 +431,9 @@ def main() -> None:
                         finished_slots, dtype=torch.long, device=dev
                     )
                     has_prev[f_ids] = False
-                    steps_since_scan[f_ids] = 10
+                    steps_since_scan[f_ids] = args.max_sensor_age_steps
+                    ticks_to_next_scan[f_ids] = 0
+                    blackout_remaining[f_ids] = 0
                     use_oracle[f_ids] = (
                         torch.rand(len(f_ids), device=dev) < args.beta
                     )
@@ -390,6 +477,12 @@ def main() -> None:
             "total_scan_frames": len(scan_frames),
             "scan_period_range": [args.scan_period_min, args.scan_period_max],
             "scan_drop_prob": args.scan_drop_prob,
+            "blackout_prob": args.blackout_prob,
+            "blackout_steps_range": [
+                args.blackout_min_steps,
+                args.blackout_max_steps,
+            ],
+            "max_sensor_age_steps": args.max_sensor_age_steps,
             "wall_s": round(time.perf_counter() - t0, 2),
         }
         payload = {
@@ -407,8 +500,7 @@ def main() -> None:
             "scan_frames": scan_stack,
             "metadata": metadata,
         }
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(payload, args.output)
+        atomic_torch_save(payload, args.output, min_free_gb=args.min_free_gb)
         write_json(args.output.with_suffix(".json"), metadata)
         print(json.dumps(metadata, indent=2), flush=True)
     finally:

@@ -17,6 +17,7 @@ from embodied_learning.perception.local_sensor_encoding import (
     compute_local_step_delta,
 )
 from embodied_learning.policies.field_world_model import (
+    DEFAULT_MAX_SENSOR_AGE_STEPS,
     RecurrentFieldWorldModel,
     RFWMState,
     RFWMStepOutput,
@@ -30,7 +31,7 @@ NON_FIELD_ACTOR_DIM = 85
 class RFWMAdapterConfig:
     """Configuration for 50 Hz stateful RFWM inference."""
 
-    max_sensor_age_steps: int = 10
+    max_sensor_age_steps: int = DEFAULT_MAX_SENSOR_AGE_STEPS
     max_goal_dist: float = 5.0
     deterministic: bool = True
     postprocess_field: bool = True

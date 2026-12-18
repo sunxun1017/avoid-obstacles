@@ -8,7 +8,12 @@ CODE = Path(__file__).resolve().parents[1]
 if str(CODE / "tools/experiments") not in sys.path:
     sys.path.insert(0, str(CODE / "tools/experiments"))
 
-from train_rfwm_stage_a import SparseScanChunkDataset, train_stage_a  # noqa: E402
+from collect_rfwm_dataset import advance_scan_schedule  # noqa: E402
+from train_rfwm_stage_a import (  # noqa: E402
+    SparseScanChunkDataset,
+    atomic_torch_save,
+    train_stage_a,
+)
 
 from embodied_learning.perception.fast_local_eikonal import (  # noqa: E402
     FastLocalEikonalConfig,
@@ -133,3 +138,78 @@ def test_stage_a_dataset_and_training_roundtrip(tmp_path: Path) -> None:
         loaded = json.loads((out_dir / "train_summary.json").read_text())
         assert loaded["ablation_mode"] == mode
         assert "dev_blind_near_sdf_mae" in summary["last_epoch"]
+
+
+def test_atomic_torch_save_and_low_disk_guard(tmp_path: Path) -> None:
+    target = tmp_path / "ckpt.pt"
+    atomic_torch_save({"epoch": 1}, target, min_free_gb=0.0)
+    assert target.is_file()
+    assert not target.with_suffix(".pt.tmp").exists()
+
+    try:
+        atomic_torch_save({"epoch": 2}, target, min_free_gb=1e9)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("Expected OSError when min_free_gb exceeds free disk.")
+
+    assert not target.with_suffix(".pt.tmp").exists()
+    preserved = torch.load(target, map_location="cpu", weights_only=False)
+    assert preserved == {"epoch": 1}
+
+
+def test_advance_scan_schedule_drop_and_blackout() -> None:
+    has_prev = torch.tensor([False])
+    ticks = torch.tensor([0])
+    bo = torch.tensor([0])
+    steps = torch.tensor([20])
+
+    drop_valid = []
+    for _t in range(10):
+        sv, age, steps, ticks, bo = advance_scan_schedule(
+            has_prev=has_prev,
+            ticks_to_next_scan=ticks,
+            blackout_remaining=bo,
+            steps_since_scan=steps,
+            scan_period_min=5,
+            scan_period_max=5,
+            scan_drop_prob=1.0,
+            blackout_prob=0.0,
+            blackout_min_steps=10,
+            blackout_max_steps=10,
+            max_sensor_age_steps=20,
+        )
+        drop_valid.append(bool(sv[0].item()))
+        has_prev = torch.tensor([True])
+
+    assert drop_valid[0] is True
+    assert not any(drop_valid[1:10])
+    assert int(steps[0].item()) == 9
+    assert int(ticks[0].item()) == 0
+    assert torch.isclose(age[0], torch.tensor(9.0 / 20.0))
+
+    has_prev = torch.tensor([False])
+    ticks = torch.tensor([0])
+    bo = torch.tensor([0])
+    steps = torch.tensor([20])
+    bo_valid = []
+    for _t in range(16):
+        sv, _age, steps, ticks, bo = advance_scan_schedule(
+            has_prev=has_prev,
+            ticks_to_next_scan=ticks,
+            blackout_remaining=bo,
+            steps_since_scan=steps,
+            scan_period_min=5,
+            scan_period_max=5,
+            scan_drop_prob=0.0,
+            blackout_prob=1.0 if _t < 10 else 0.0,
+            blackout_min_steps=10,
+            blackout_max_steps=10,
+            max_sensor_age_steps=20,
+        )
+        bo_valid.append(bool(sv[0].item()))
+        has_prev = torch.tensor([True])
+
+    assert bo_valid[0] is True
+    assert not any(bo_valid[1:15])
+    assert bo_valid[15] is True

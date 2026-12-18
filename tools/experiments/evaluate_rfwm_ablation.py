@@ -42,7 +42,7 @@ from embodied_learning.perception.occupancy import OccupancyMapper
 from embodied_learning.perception.rays import RayMeasurements
 from embodied_learning.policies.field_world_model import (
     RecurrentFieldWorldModel,
-    RFWMConfig,
+    load_rfwm_config,
     pack_field_features,
     postprocess_predicted_field,
 )
@@ -93,7 +93,7 @@ def _rotate_to_yaw_frame(vectors: torch.Tensor, yaw: torch.Tensor) -> torch.Tens
 
 def _load_rfwm(ckpt_path: Path, device: str) -> RecurrentFieldWorldModel:
     saved = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = RFWMConfig(**saved["config"])
+    cfg = load_rfwm_config(saved["config"])
     model = RecurrentFieldWorldModel(cfg).to(device)
     model.load_state_dict(saved["model_state"])
     model.eval()
@@ -216,7 +216,7 @@ def _evaluate_arm(
             num_envs=total_envs,
             device=dev,
             config=RFWMAdapterConfig(
-                max_sensor_age_steps=max(scan_period_steps * 2, 10),
+                max_sensor_age_steps=rfwm.config.max_sensor_age_steps,
                 deterministic=True,
             ),
         )

@@ -27,6 +27,7 @@ FIELD_GROUPS: tuple[tuple[int, ...], ...] = (
 NUM_BODY_POINTS = 11
 FIELD_DIM = 77
 CRITICAL_BODY_INDICES = (0, 3, 4)
+DEFAULT_MAX_SENSOR_AGE_STEPS = 20
 
 
 def pack_field_features(gf: Tensor, bf: Tensor, sdf: Tensor) -> Tensor:
@@ -94,10 +95,12 @@ def unpack_field_features(flat: Tensor) -> tuple[Tensor, Tensor, Tensor]:
 
 
 def postprocess_predicted_field(flat: Tensor) -> Tensor:
-    """Apply CAT actor SDF clamping and repulsion masking to 77-dim outputs."""
+    """Apply CAT actor SDF clamping, unit-bf normalization, and masking."""
     gf, bf, sdf = unpack_field_features(flat)
     clamped_sdf = sdf.clamp(-1.0, 0.5)
-    masked_bf = bf * (clamped_sdf < 0.5)[..., None]
+    bf_norm = bf.norm(dim=-1, keepdim=True)
+    unit_bf = torch.where(bf_norm > 1e-6, bf / bf_norm.clamp_min(1e-6), bf)
+    masked_bf = unit_bf * (clamped_sdf < 0.5)[..., None]
     return pack_field_features(gf, masked_bf, clamped_sdf)
 
 
@@ -116,7 +119,8 @@ class RFWMConfig:
     latent_dim: int = 32
     field_dim: int = FIELD_DIM
     dynamics_dim: int = 5
-    horizon_long: int = 5
+    horizon_long: int = 10
+    max_sensor_age_steps: int = DEFAULT_MAX_SENSOR_AGE_STEPS
     min_latent_std: float = 0.05
     dyn_loss_weight: float = 0.5
     wm_loss_weight: float = 0.5
@@ -124,8 +128,8 @@ class RFWMConfig:
     kl_balance: float = 0.8
     kl_free_bits: float = 1.0
     near_sdf_threshold: float = 0.35
-    near_sdf_weight: float = 4.0
-    critical_body_weight: float = 2.0
+    near_sdf_weight: float = 5.0
+    critical_body_weight: float = 3.0
     direction_loss_weight: float = 0.25
 
     def __post_init__(self) -> None:
@@ -149,6 +153,7 @@ class RFWMConfig:
                 self.gru_hidden_dim,
                 self.latent_dim,
                 self.horizon_long,
+                self.max_sensor_age_steps,
             )
             < 1
         ):
@@ -157,6 +162,14 @@ class RFWMConfig:
             raise ValueError("kl_balance must be in (0, 1).")
         if self.min_latent_std <= 0.0:
             raise ValueError("min_latent_std must be positive.")
+
+
+def load_rfwm_config(saved_config: dict[str, object]) -> RFWMConfig:
+    """Build ``RFWMConfig`` from checkpoint metadata with legacy defaults."""
+    cfg_dict = dict(saved_config)
+    # Checkpoints saved before max_sensor_age_steps was stored normalized by 10.
+    cfg_dict.setdefault("max_sensor_age_steps", 10)
+    return RFWMConfig(**cfg_dict)  # type: ignore[arg-type]
 
 
 class _Conv2dSensorEncoder(nn.Module):

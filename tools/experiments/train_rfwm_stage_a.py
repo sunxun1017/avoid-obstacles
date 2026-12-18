@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -23,6 +25,7 @@ from train_cat_curriculum import write_json
 
 from embodied_learning.perception.local_sensor_encoding import apply_sensor_noise
 from embodied_learning.policies.field_world_model import (
+    DEFAULT_MAX_SENSOR_AGE_STEPS,
     RecurrentFieldWorldModel,
     RFWMConfig,
     build_sequence_targets,
@@ -269,6 +272,32 @@ def evaluate_dataset(
     }
 
 
+def atomic_torch_save(
+    payload: object,
+    path: Path,
+    *,
+    min_free_gb: float = 2.0,
+) -> None:
+    """Write a PyTorch payload atomically after verifying free disk space."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    free_bytes = shutil.disk_usage(path.parent).free
+    min_bytes = int(min_free_gb * (1024**3))
+    if free_bytes < min_bytes:
+        raise OSError(
+            f"Insufficient disk space in {path.parent}: "
+            f"{free_bytes / (1024**3):.2f} GiB free < "
+            f"{min_free_gb:.2f} GiB required."
+        )
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        torch.save(payload, tmp)
+        os.replace(tmp, path)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+
+
 def train_stage_a(
     *,
     train_datasets: list[Path],
@@ -278,8 +307,11 @@ def train_stage_a(
     sensor_mode: str = "lidar",
     epochs: int = 40,
     batch_size: int = 64,
-    chunk_len: int = 64,
-    stride: int = 16,
+    chunk_len: int = 160,
+    stride: int = 32,
+    horizon_long: int = 10,
+    max_sensor_age_steps: int = DEFAULT_MAX_SENSOR_AGE_STEPS,
+    min_free_gb: float = 2.0,
     lr: float = 3e-4,
     weight_decay: float = 1e-4,
     grad_clip: float = 2.0,
@@ -304,7 +336,12 @@ def train_stage_a(
         [dev_dataset], chunk_len=chunk_len, stride=chunk_len
     )
 
-    cfg = RFWMConfig(sensor_mode=sensor_mode, ablation_mode=ablation_mode)
+    cfg = RFWMConfig(
+        sensor_mode=sensor_mode,
+        ablation_mode=ablation_mode,
+        horizon_long=horizon_long,
+        max_sensor_age_steps=max_sensor_age_steps,
+    )
     model = RecurrentFieldWorldModel(cfg).to(dev)
     if resume is not None:
         saved = torch.load(resume, map_location="cpu", weights_only=False)
@@ -367,10 +404,14 @@ def train_stage_a(
             "dev_metrics": dev_metrics,
             "git_sha": git_sha,
         }
-        torch.save(ckpt_payload, output_dir / "latest.pt")
+        atomic_torch_save(
+            ckpt_payload, output_dir / "latest.pt", min_free_gb=min_free_gb
+        )
         if dev_metrics["dev_field_loss"] < best_field_loss:
             best_field_loss = dev_metrics["dev_field_loss"]
-            torch.save(ckpt_payload, output_dir / "best.pt")
+            atomic_torch_save(
+                ckpt_payload, output_dir / "best.pt", min_free_gb=min_free_gb
+            )
 
         if epoch == 1 or epoch % 5 == 0 or epoch == epochs:
             print(json.dumps(row), flush=True)
@@ -405,8 +446,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sensor-mode", choices=("lidar", "depth"), default="lidar")
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--chunk-len", type=int, default=64)
-    parser.add_argument("--stride", type=int, default=16)
+    parser.add_argument("--chunk-len", type=int, default=160)
+    parser.add_argument("--stride", type=int, default=32)
+    parser.add_argument("--horizon-long", type=int, default=10)
+    parser.add_argument(
+        "--max-sensor-age-steps",
+        type=int,
+        default=DEFAULT_MAX_SENSOR_AGE_STEPS,
+    )
+    parser.add_argument("--min-free-gb", type=float, default=2.0)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--grad-clip", type=float, default=2.0)
@@ -433,6 +481,9 @@ def main() -> None:
         batch_size=args.batch_size,
         chunk_len=args.chunk_len,
         stride=args.stride,
+        horizon_long=args.horizon_long,
+        max_sensor_age_steps=args.max_sensor_age_steps,
+        min_free_gb=args.min_free_gb,
         lr=args.lr,
         weight_decay=args.weight_decay,
         grad_clip=args.grad_clip,
