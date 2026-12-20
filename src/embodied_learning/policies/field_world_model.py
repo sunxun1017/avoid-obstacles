@@ -95,12 +95,10 @@ def unpack_field_features(flat: Tensor) -> tuple[Tensor, Tensor, Tensor]:
 
 
 def postprocess_predicted_field(flat: Tensor) -> Tensor:
-    """Apply CAT actor SDF clamping, unit-bf normalization, and masking."""
+    """Apply CAT actor SDF clamping and repulsion masking to 77-dim outputs."""
     gf, bf, sdf = unpack_field_features(flat)
     clamped_sdf = sdf.clamp(-1.0, 0.5)
-    bf_norm = bf.norm(dim=-1, keepdim=True)
-    unit_bf = torch.where(bf_norm > 1e-6, bf / bf_norm.clamp_min(1e-6), bf)
-    masked_bf = unit_bf * (clamped_sdf < 0.5)[..., None]
+    masked_bf = bf * (clamped_sdf < 0.5)[..., None]
     return pack_field_features(gf, masked_bf, clamped_sdf)
 
 
