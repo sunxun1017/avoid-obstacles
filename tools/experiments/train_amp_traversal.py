@@ -244,8 +244,11 @@ def main() -> None:
         random_rfi=False,
         rfi_amplitude_multiplier=0.0,
         noise_level=0.0,
+        rsi_prob=0.5,
     )
-    env = CatAmpEnv(manifest, bank, options=opts, device=args.device)
+    env = CatAmpEnv(
+        manifest, bank, options=opts, motion_bank=motion_bank, device=args.device
+    )
     cfg = AmpPpoConfig(
         iterations=iters,
         rollout_steps=32,
@@ -254,8 +257,8 @@ def main() -> None:
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
-            style_reward_weight=0.5,
-            task_reward_weight=0.5,
+            style_reward_weight=0.70,
+            task_reward_weight=0.30,
             discriminator_lr=5e-5,
             disc_batch_size=1024,
             disc_updates_per_iter=1,

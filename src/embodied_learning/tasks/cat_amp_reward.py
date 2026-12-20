@@ -14,12 +14,13 @@ import torch
 from torch import Tensor
 
 AMP_FIELD_TASK_SCALES: dict[str, float] = {
-    "field_forward_vel": 0.65,
-    "field_vel_track": 0.35,
+    "field_forward_vel": 0.55,
+    "field_vel_track": 0.30,
+    "heading_align": 0.15,
     "near_intrusion": -0.40,
     "collision_penalty": -1.00,
-    "action_rate": -0.02,
-    "action_accel": -0.005,
+    "action_rate": -0.025,
+    "action_accel": -0.006,
     "joint_torque": -2e-5,
 }
 
@@ -44,6 +45,7 @@ class AmpFieldRewardInputs:
     last_actions: Tensor  # [B, 29]
     last_last_actions: Tensor  # [B, 29]
     obstacle_collision: Tensor  # [B] bool or float in {0, 1}
+    root_heading_xy_w: Tensor | None = None  # [B, 2] unit forward XY vector
 
 
 def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
@@ -66,6 +68,17 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     field_vel_track = (
         (raw_track - stand_base) / (1.0 - stand_base).clamp_min(1e-3)
     ).clamp(0.0, 1.0)
+
+    # Heading alignment gated by forward motion (strictly 0 when standing still).
+    if x.root_heading_xy_w is not None:
+        h_xy = x.root_heading_xy_w
+        h_unit = h_xy / h_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        cos_err = (h_unit * unit_dir_xy).sum(dim=-1).clamp(-1.0, 1.0)
+        yaw_err = torch.acos(cos_err)
+        moving_gate = (proj_speed / 0.25).clamp(0.0, 1.0)
+        heading_align = torch.exp(-yaw_err.square() / 0.15) * moving_gate
+    else:
+        heading_align = torch.zeros_like(field_forward_vel)
 
     # Strictly 0 in open space; activates when head/knees < 6 cm or feet < 10 cm.
     head_knee_intrusion = (
@@ -91,6 +104,7 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     return {
         "field_forward_vel": field_forward_vel,
         "field_vel_track": field_vel_track,
+        "heading_align": heading_align,
         "near_intrusion": near_intrusion,
         "collision_penalty": collision_penalty,
         "action_rate": action_rate,

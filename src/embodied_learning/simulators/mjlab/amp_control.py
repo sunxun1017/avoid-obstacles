@@ -10,11 +10,25 @@ from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
 from torch import Tensor
 
 from embodied_learning.robots.g1 import (
-    CAT_DEFAULT_JOINTS,
     CAT_JOINT_NAMES,
-    CAT_KD,
-    CAT_KP,
     CAT_TORQUE_LIMIT,
+)
+
+AMP_DEFAULT_JOINTS: tuple[float, ...] = (
+    (-0.10, 0.0, 0.0, 0.30, -0.20, 0.0) * 2
+    + (0.0, 0.0, 0.0)
+    + (0.0, 0.25, 0.0, 0.40, 0.0, 0.0, 0.0)
+    + (0.0, -0.25, 0.0, 0.40, 0.0, 0.0, 0.0)
+)
+AMP_KP: tuple[float, ...] = (
+    (100.0, 100.0, 100.0, 150.0, 40.0, 40.0) * 2
+    + (150.0, 150.0, 150.0)
+    + (40.0, 40.0, 40.0, 40.0, 20.0, 20.0, 20.0) * 2
+)
+AMP_KD: tuple[float, ...] = (
+    (2.5, 2.5, 2.5, 4.0, 2.0, 2.0) * 2
+    + (5.0, 5.0, 5.0)
+    + (2.5, 2.5, 2.5, 2.5, 1.0, 1.0, 1.0) * 2
 )
 
 AMP_DEFAULT_ACTION_SCALE: tuple[float, ...] = (
@@ -36,8 +50,9 @@ class WholeBodyJointController:
         device: str | torch.device,
         *,
         action_scale: tuple[float, ...] = AMP_DEFAULT_ACTION_SCALE,
-        kp: tuple[float, ...] = CAT_KP,
-        kd: tuple[float, ...] = CAT_KD,
+        default_joints: tuple[float, ...] = AMP_DEFAULT_JOINTS,
+        kp: tuple[float, ...] = AMP_KP,
+        kd: tuple[float, ...] = AMP_KD,
     ) -> None:
         if len(joint_names) != 29 or set(joint_names) != set(CAT_JOINT_NAMES):
             raise ValueError("WholeBodyJointController requires all 29 G1 joints.")
@@ -49,9 +64,7 @@ class WholeBodyJointController:
         )
         self.lower = soft_lower[self.indices].to(dev)
         self.upper = soft_upper[self.indices].to(dev)
-        self.default = torch.tensor(
-            CAT_DEFAULT_JOINTS, device=dev, dtype=torch.float32
-        )
+        self.default = torch.tensor(default_joints, device=dev, dtype=torch.float32)
         self.action_scale = torch.tensor(
             action_scale, device=dev, dtype=torch.float32
         )

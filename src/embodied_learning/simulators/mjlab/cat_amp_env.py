@@ -24,15 +24,19 @@ from embodied_learning.data.amp_features import (
     AMP_KEY_BODY_NAMES,
     extract_amp_observation,
     quat_rotate_inverse_wxyz,
+    quat_rotate_wxyz,
 )
+from embodied_learning.data.amp_motion_bank import AmpMotionBank
 from embodied_learning.data.field_scenes import SceneManifest
 from embodied_learning.robots.g1 import (
-    CAT_DEFAULT_JOINTS,
     CAT_JOINT_NAMES,
     G1_ADDED_SITES,
     G1_BODY_SCHEMA,
 )
-from embodied_learning.simulators.mjlab.amp_control import WholeBodyAmpActionCfg
+from embodied_learning.simulators.mjlab.amp_control import (
+    AMP_DEFAULT_JOINTS,
+    WholeBodyAmpActionCfg,
+)
 from embodied_learning.simulators.mjlab.field_traversal import _box_spec
 from embodied_learning.tasks.cat_amp_reward import (
     AMP_FIELD_TASK_SCALES,
@@ -62,6 +66,7 @@ class CatAmpEnvOptions:
     rfi_amplitude_multiplier: float = 0.0
     noise_level: float = 0.0
     terminate_on_collision: bool = False
+    rsi_prob: float = 0.0
 
 
 class _AmpFieldState:
@@ -74,10 +79,14 @@ class _AmpFieldState:
         allowed: tuple[int, ...],
         num_envs: int,
         device: torch.device,
+        motion_bank: AmpMotionBank | None = None,
+        rsi_prob: float = 0.0,
     ) -> None:
         self.manifest = manifest
         self.bank = bank
         self.allowed = allowed
+        self.motion_bank = motion_bank
+        self.rsi_prob = rsi_prob
         self.scene_ids = torch.zeros(num_envs, dtype=torch.int64, device=device)
         self.goal_ids = torch.zeros(num_envs, dtype=torch.int64, device=device)
         self.goals = torch.zeros((num_envs, 3), dtype=torch.float32, device=device)
@@ -112,11 +121,35 @@ def _reset_amp_scene(env: Any, env_ids: Tensor | None) -> None:
         state.goals[slots] = roots.new_tensor(scene.goals)[goal_ids]
 
     robot.write_root_state_to_sim(roots, env_ids=env_ids)
-    robot.write_joint_state_to_sim(
-        robot.data.default_joint_pos[env_ids],
-        robot.data.default_joint_vel[env_ids],
-        env_ids=env_ids,
-    )
+    q_init = robot.data.default_joint_pos[env_ids].clone()
+    dq_init = robot.data.default_joint_vel[env_ids].clone()
+    if state.motion_bank is not None and state.rsi_prob > 0.0 and count > 0:
+        rsi_mask = torch.rand(count, device=env.device) < state.rsi_prob
+        n_rsi = int(rsi_mask.sum().item())
+        if n_rsi > 0:
+            ref = state.motion_bank.sample_reference_states(
+                n_rsi,
+                category_weights={
+                    "locomotion": 0.45,
+                    "low_obstacle": 0.35,
+                    "overhead": 0.20,
+                },
+            )
+            ctrl = getattr(env, "amp_controller", None)
+            if ctrl is not None:
+                q_rsi_native = q_init[rsi_mask].clone()
+                dq_rsi_native = dq_init[rsi_mask].clone()
+                q_rsi_native[:, ctrl.indices] = ref["joint_pos"].clamp(
+                    ctrl.lower, ctrl.upper
+                )
+                dq_rsi_native[:, ctrl.indices] = ref["joint_vel"].clamp(-8.0, 8.0)
+                q_init[rsi_mask] = q_rsi_native
+                dq_init[rsi_mask] = dq_rsi_native
+                roots_rsi = roots[rsi_mask].clone()
+                roots_rsi[:, 2] = ref["root_pos_w"][:, 2].clamp(0.55, 0.90)
+                roots[rsi_mask] = roots_rsi
+                robot.write_root_state_to_sim(roots, env_ids=env_ids)
+    robot.write_joint_state_to_sim(q_init, dq_init, env_ids=env_ids)
     for scene_id, scene in enumerate(state.manifest.scenes):
         for box_id, box in enumerate(scene.boxes):
             pose = torch.zeros(count, 7, device=env.device)
@@ -152,6 +185,7 @@ class CatAmpEnv:
         *,
         allowed_scenes: tuple[int, ...] | None = None,
         options: CatAmpEnvOptions | None = None,
+        motion_bank: AmpMotionBank | None = None,
         device: str = "cuda:0",
     ) -> None:
         self.options = options or CatAmpEnvOptions()
@@ -203,7 +237,7 @@ class CatAmpEnv:
             init_state=replace(
                 robot.init_state,
                 joint_pos=dict(
-                    zip(CAT_JOINT_NAMES, CAT_DEFAULT_JOINTS, strict=True)
+                    zip(CAT_JOINT_NAMES, AMP_DEFAULT_JOINTS, strict=True)
                 ),
                 joint_vel={".*": 0.0},
                 pos=(0.0, 0.0, 0.8),
@@ -266,7 +300,15 @@ class CatAmpEnv:
             "reset_scene": EventTermCfg(func=_reset_amp_scene, mode="reset")
         }
 
-        state = _AmpFieldState(manifest, bank, allowed, self.num_envs, self.device)
+        state = _AmpFieldState(
+            manifest,
+            bank,
+            allowed,
+            self.num_envs,
+            self.device,
+            motion_bank=motion_bank,
+            rsi_prob=self.options.rsi_prob,
+        )
 
         class _NativeAmpEnv(ManagerBasedRlEnv):
             def __init__(self) -> None:
@@ -400,6 +442,9 @@ class CatAmpEnv:
         sdf = aux["sdf"]
         # G1_BODY_SCHEMA indices:
         # 0=head, 1=pelvis, 2=torso, 3:5=feet, 5:7=hands, 7:9=knees, 9:11=shoulders
+        fwd_b = torch.zeros((self.num_envs, 3), device=self.device)
+        fwd_b[:, 0] = 1.0
+        root_heading_xy_w = quat_rotate_wxyz(data.root_link_quat_w, fwd_b)[:, :2]
         rew_inputs = AmpFieldRewardInputs(
             root_vel_w=data.root_link_lin_vel_w,
             root_field_dir_w=aux["guidance"][:, 1],
@@ -419,6 +464,7 @@ class CatAmpEnv:
             last_actions=self.ctrl.last_actions,
             last_last_actions=self.ctrl.last_last_actions,
             obstacle_collision=obstacle_collision,
+            root_heading_xy_w=root_heading_xy_w,
         )
         terms = compute_amp_field_task_terms(rew_inputs)
         task_reward = aggregate_amp_field_task_reward(
