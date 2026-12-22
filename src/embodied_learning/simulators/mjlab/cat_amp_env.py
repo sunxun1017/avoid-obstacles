@@ -379,9 +379,9 @@ class CatAmpEnv:
         goal_vec_b = quat_rotate_inverse_wxyz(
             root_quat, goal_vec_w / goal_dist.clamp_min(1e-3)
         )
-        target_speed = torch.full(
-            (self.num_envs, 1), self.options.target_speed_m_s, device=self.device
-        )
+        # Taper target speed smoothly within 0.80 m of goal to avoid overshooting.
+        speed_scale = ((goal_dist - 0.15) / 0.65).clamp(0.25, 1.0)
+        target_speed = speed_scale * self.options.target_speed_m_s
 
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
@@ -405,7 +405,9 @@ class CatAmpEnv:
             "sdf": sample.sdf,
             "guidance": sample.guidance,
             "goal_dist": goal_dist.squeeze(-1),
+            "target_speed": target_speed.squeeze(-1),
             "head_z": site_pos_local[:, 0, 2],
+            "feet_z": site_pos_local[:, 3:5, 2],
             "pelvis_z": root_pos_local[:, 2],
         }
         return obs, aux
@@ -448,9 +450,7 @@ class CatAmpEnv:
         rew_inputs = AmpFieldRewardInputs(
             root_vel_w=data.root_link_lin_vel_w,
             root_field_dir_w=aux["guidance"][:, 1],
-            target_speed_m_s=torch.full(
-                (self.num_envs,), self.options.target_speed_m_s, device=self.device
-            ),
+            target_speed_m_s=aux["target_speed"],
             head_sdf_m=sdf[:, 0],
             feet_sdf_m=sdf[:, 3:5],
             hands_sdf_m=sdf[:, 5:7],
@@ -465,6 +465,7 @@ class CatAmpEnv:
             last_last_actions=self.ctrl.last_last_actions,
             obstacle_collision=obstacle_collision,
             root_heading_xy_w=root_heading_xy_w,
+            feet_z_w=aux["feet_z"],
         )
         terms = compute_amp_field_task_terms(rew_inputs)
         task_reward = aggregate_amp_field_task_reward(

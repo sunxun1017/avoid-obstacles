@@ -76,6 +76,10 @@ def _hurdle_scene(scene_id: str, heights: tuple[float, ...]) -> dict:
     return _scene_record(scene_id, boxes)
 
 
+def _step_scene(scene_id: str, height: float) -> dict:
+    return _scene_record(scene_id, [_box(0.0, 0.0, 0.0, 1.00, 2.00, height)])
+
+
 def build_phase2_manifest(output_path: Path, split: str) -> Path:
     """Write strictly separated train/dev/blind scene manifests for Phase 2."""
     flat = _scene_record("flat_anchor", [])
@@ -89,6 +93,7 @@ def build_phase2_manifest(output_path: Path, split: str) -> Path:
             _hurdle_scene("bar_10", (0.10,)),
             _hurdle_scene("bar_14", (0.14,)),
             _hurdle_scene("bars3_10_12_10", (0.10, 0.12, 0.10)),
+            _step_scene("step_12", 0.12),
         ]
     elif split == "blind":
         scenes = [
@@ -97,6 +102,7 @@ def build_phase2_manifest(output_path: Path, split: str) -> Path:
             _roof_scene("blind_roof_118", 1.18),
             _hurdle_scene("blind_bar_12", (0.12,)),
             _hurdle_scene("blind_bars3_11_12_11", (0.11, 0.12, 0.11)),
+            _step_scene("blind_step_12", 0.12),
         ]
     else:
         raise ValueError(f"Unknown split: {split}")
@@ -257,8 +263,8 @@ def main() -> None:
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
-            style_reward_weight=0.70,
-            task_reward_weight=0.30,
+            style_reward_weight=0.65,
+            task_reward_weight=0.35,
             discriminator_lr=5e-5,
             disc_batch_size=1024,
             disc_updates_per_iter=1,
