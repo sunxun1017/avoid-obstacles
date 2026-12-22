@@ -80,30 +80,67 @@ def _step_scene(scene_id: str, height: float) -> dict:
     return _scene_record(scene_id, [_box(0.0, 0.0, 0.0, 1.00, 2.00, height)])
 
 
-def build_phase2_manifest(output_path: Path, split: str) -> Path:
-    """Write strictly separated train/dev/blind scene manifests for Phase 2."""
+def build_phase2_manifest(
+    output_path: Path, split: str, specialist: str = "all"
+) -> Path:
+    """Write strictly separated train/blind scene manifests by specialist."""
     flat = _scene_record("flat_anchor", [])
     if split == "train":
-        scenes = [
-            flat,
-            _roof_scene("roof_135", 1.35),
-            _roof_scene("roof_125", 1.25),
-            _roof_scene("roof_120", 1.20),
-            _roof_scene("roof_115", 1.15),
-            _hurdle_scene("bar_10", (0.10,)),
-            _hurdle_scene("bar_14", (0.14,)),
-            _hurdle_scene("bars3_10_12_10", (0.10, 0.12, 0.10)),
-            _step_scene("step_12", 0.12),
-        ]
+        if specialist == "roof":
+            scenes = [
+                flat,
+                _roof_scene("roof_135", 1.35),
+                _roof_scene("roof_125", 1.25),
+                _roof_scene("roof_120", 1.20),
+                _roof_scene("roof_115", 1.15),
+            ]
+        elif specialist == "hurdle_step":
+            scenes = [
+                flat,
+                _hurdle_scene("bar_08", (0.08,)),
+                _hurdle_scene("bar_10", (0.10,)),
+                _hurdle_scene("bar_12", (0.12,)),
+                _hurdle_scene("bar_14", (0.14,)),
+                _hurdle_scene("bars3_10_12_10", (0.10, 0.12, 0.10)),
+                _step_scene("step_10", 0.10),
+                _step_scene("step_12", 0.12),
+                _step_scene("step_15", 0.15),
+            ]
+        else:
+            scenes = [
+                flat,
+                _roof_scene("roof_135", 1.35),
+                _roof_scene("roof_125", 1.25),
+                _roof_scene("roof_120", 1.20),
+                _roof_scene("roof_115", 1.15),
+                _hurdle_scene("bar_10", (0.10,)),
+                _hurdle_scene("bar_14", (0.14,)),
+                _hurdle_scene("bars3_10_12_10", (0.10, 0.12, 0.10)),
+                _step_scene("step_12", 0.12),
+            ]
     elif split == "blind":
-        scenes = [
-            flat,
-            _roof_scene("blind_roof_130", 1.30),
-            _roof_scene("blind_roof_118", 1.18),
-            _hurdle_scene("blind_bar_12", (0.12,)),
-            _hurdle_scene("blind_bars3_11_12_11", (0.11, 0.12, 0.11)),
-            _step_scene("blind_step_12", 0.12),
-        ]
+        if specialist == "roof":
+            scenes = [
+                flat,
+                _roof_scene("blind_roof_130", 1.30),
+                _roof_scene("blind_roof_118", 1.18),
+            ]
+        elif specialist == "hurdle_step":
+            scenes = [
+                flat,
+                _hurdle_scene("blind_bar_12", (0.12,)),
+                _hurdle_scene("blind_bars3_11_12_11", (0.11, 0.12, 0.11)),
+                _step_scene("blind_step_12", 0.12),
+            ]
+        else:
+            scenes = [
+                flat,
+                _roof_scene("blind_roof_130", 1.30),
+                _roof_scene("blind_roof_118", 1.18),
+                _hurdle_scene("blind_bar_12", (0.12,)),
+                _hurdle_scene("blind_bars3_11_12_11", (0.11, 0.12, 0.11)),
+                _step_scene("blind_step_12", 0.12),
+            ]
     else:
         raise ValueError(f"Unknown split: {split}")
 
@@ -203,6 +240,9 @@ def evaluate_policy(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("smoke", "train", "eval"), required=True)
+    parser.add_argument(
+        "--specialist", choices=("all", "roof", "hurdle_step"), default="all"
+    )
     parser.add_argument("--motion-manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--device", type=str, default="cuda:0")
@@ -219,7 +259,9 @@ def main() -> None:
     if args.mode == "eval":
         if args.checkpoint is None:
             raise ValueError("--checkpoint is required in eval mode.")
-        blind_manifest = build_phase2_manifest(out / "blind_scenes.json", "blind")
+        blind_manifest = build_phase2_manifest(
+            out / "blind_scenes.json", "blind", specialist=args.specialist
+        )
         summary = evaluate_policy(
             args.checkpoint,
             blind_manifest,
@@ -232,7 +274,9 @@ def main() -> None:
         print(json.dumps(summary, indent=2))
         return
 
-    train_manifest_path = build_phase2_manifest(out / "train_scenes.json", "train")
+    train_manifest_path = build_phase2_manifest(
+        out / "train_scenes.json", "train", specialist=args.specialist
+    )
     manifest = load_scene_manifest(train_manifest_path)
     cache_dir = out / "train_field_cache"
     cache_manifest = prepare_fields(manifest, cache_dir)
@@ -255,6 +299,17 @@ def main() -> None:
     env = CatAmpEnv(
         manifest, bank, options=opts, motion_bank=motion_bank, device=args.device
     )
+    if args.specialist == "roof":
+        cat_weights = {"overhead": 0.40, "locomotion": 0.50, "low_obstacle": 0.10}
+    elif args.specialist == "hurdle_step":
+        cat_weights = {"low_obstacle": 0.60, "locomotion": 0.35, "dodge": 0.05}
+    else:
+        cat_weights = {
+            "low_obstacle": 0.45,
+            "locomotion": 0.30,
+            "overhead": 0.15,
+            "dodge": 0.10,
+        }
     cfg = AmpPpoConfig(
         iterations=iters,
         rollout_steps=32,
@@ -268,12 +323,7 @@ def main() -> None:
             discriminator_lr=5e-5,
             disc_batch_size=1024,
             disc_updates_per_iter=1,
-            category_weights={
-                "low_obstacle": 0.45,
-                "locomotion": 0.30,
-                "overhead": 0.15,
-                "dodge": 0.10,
-            },
+            category_weights=cat_weights,
         ),
     )
     try:
@@ -284,7 +334,11 @@ def main() -> None:
             out / "train",
             resume=args.resume,
             git_head=_git_head(),
-            extra_metadata={"mode": args.mode, "env_options": vars(opts)},
+            extra_metadata={
+                "mode": args.mode,
+                "specialist": args.specialist,
+                "env_options": vars(opts),
+            },
         )
         print(f"Training finished -> {latest}")
     finally:

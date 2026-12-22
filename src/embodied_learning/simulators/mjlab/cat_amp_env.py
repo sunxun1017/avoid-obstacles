@@ -244,8 +244,9 @@ class CatAmpEnv:
             ),
         )
 
-        obstacle_entities: list[str] = []
+        obstacle_entities: list[tuple[str, bool]] = []
         for scene_id, scene in enumerate(manifest.scenes):
+            is_step_scene = "step" in scene.id.lower() or "stair" in scene.id.lower()
             for box_id, box in enumerate(scene.boxes):
                 ent_name = f"obstacle_{scene_id}_{box_id}"
                 half = tuple(float(s) for s in box.half_size)
@@ -253,18 +254,31 @@ class CatAmpEnv:
                     spec_fn=lambda h=half: _box_spec(h),
                     init_state=EntityCfg.InitialStateCfg(pos=(0.0, 0.0, -100.0)),
                 )
-                obstacle_entities.append(ent_name)
+                obstacle_entities.append((ent_name, is_step_scene))
 
         sensors = []
         obstacle_sensor_names: list[str] = []
-        for ent_name in obstacle_entities:
+        for ent_name, is_step_scene in obstacle_entities:
             sname = f"amp_contact_{ent_name}"
+            # On step/stair platforms, foot sole contact on top is required;
+            # only non-foot body contact counts as an obstacle collision.
+            if is_step_scene:
+                primary_match = ContactMatch(
+                    mode="body",
+                    pattern=(
+                        "^(pelvis|torso_link|left_knee_link|right_knee_link"
+                        "|left_elbow_link|right_elbow_link)$"
+                    ),
+                    entity="robot",
+                )
+            else:
+                primary_match = ContactMatch(
+                    mode="subtree", pattern="pelvis", entity="robot"
+                )
             sensors.append(
                 ContactSensorCfg(
                     name=sname,
-                    primary=ContactMatch(
-                        mode="subtree", pattern="pelvis", entity="robot"
-                    ),
+                    primary=primary_match,
                     secondary=ContactMatch(
                         mode="body",
                         pattern="box",
@@ -379,9 +393,11 @@ class CatAmpEnv:
         goal_vec_b = quat_rotate_inverse_wxyz(
             root_quat, goal_vec_w / goal_dist.clamp_min(1e-3)
         )
-        # Taper target speed smoothly within 0.80 m of goal to avoid overshooting.
-        speed_scale = ((goal_dist - 0.15) / 0.65).clamp(0.25, 1.0)
-        target_speed = speed_scale * self.options.target_speed_m_s
+        # Keep natural walking speed straight through the goal circle so AMP
+        # style reward does not drop at ultra-low speeds before goal_radius.
+        target_speed = torch.full(
+            (self.num_envs, 1), self.options.target_speed_m_s, device=self.device
+        )
 
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
