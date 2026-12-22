@@ -95,11 +95,13 @@ def unpack_field_features(flat: Tensor) -> tuple[Tensor, Tensor, Tensor]:
 
 
 def postprocess_predicted_field(flat: Tensor) -> Tensor:
-    """Apply CAT actor SDF clamping and repulsion masking to 77-dim outputs."""
+    """Apply CAT actor SDF clamping, repulsion masking, and norm ceilings."""
     gf, bf, sdf = unpack_field_features(flat)
     clamped_sdf = sdf.clamp(-1.0, 0.5)
     masked_bf = bf * (clamped_sdf < 0.5)[..., None]
-    return pack_field_features(gf, masked_bf, clamped_sdf)
+    clamped_gf = gf / gf.norm(dim=-1, keepdim=True).clamp_min(1.0)
+    clamped_bf = masked_bf / masked_bf.norm(dim=-1, keepdim=True).clamp_min(1.0)
+    return pack_field_features(clamped_gf, clamped_bf, clamped_sdf)
 
 
 @dataclass(frozen=True)
@@ -129,6 +131,7 @@ class RFWMConfig:
     near_sdf_weight: float = 5.0
     critical_body_weight: float = 3.0
     direction_loss_weight: float = 0.25
+    free_space_fp_weight: float = 2.0
 
     def __post_init__(self) -> None:
         if self.sensor_mode not in ("lidar", "depth"):
@@ -160,6 +163,8 @@ class RFWMConfig:
             raise ValueError("kl_balance must be in (0, 1).")
         if self.min_latent_std <= 0.0:
             raise ValueError("min_latent_std must be positive.")
+        if self.free_space_fp_weight < 0.0:
+            raise ValueError("free_space_fp_weight must be non-negative.")
 
 
 def load_rfwm_config(saved_config: dict[str, object]) -> RFWMConfig:
@@ -167,6 +172,7 @@ def load_rfwm_config(saved_config: dict[str, object]) -> RFWMConfig:
     cfg_dict = dict(saved_config)
     # Checkpoints saved before max_sensor_age_steps was stored normalized by 10.
     cfg_dict.setdefault("max_sensor_age_steps", 10)
+    cfg_dict.setdefault("free_space_fp_weight", 0.0)
     return RFWMConfig(**cfg_dict)  # type: ignore[arg-type]
 
 
@@ -686,6 +692,17 @@ def weighted_field_loss(
 
     total = reg_loss + cfg.direction_loss_weight * (gf_dir_loss + bf_dir_loss)
 
+    free_mask = true_sdf >= 0.495
+    if mask is not None:
+        free_mask = free_mask & mask.unsqueeze(-1)
+    if cfg.free_space_fp_weight > 0.0 and free_mask.any():
+        fp_sdf = F.relu(0.495 - pred_sdf)
+        fp_bf = pred_bf.norm(dim=-1)
+        free_fp_loss = _masked_mean(fp_sdf + fp_bf, free_mask)
+        total = total + cfg.free_space_fp_weight * free_fp_loss
+    else:
+        free_fp_loss = pred_77.new_zeros(())
+
     with torch.no_grad():
         crit = list(CRITICAL_BODY_INDICES)
         near_crit = true_sdf[..., crit] < cfg.near_sdf_threshold
@@ -703,6 +720,7 @@ def weighted_field_loss(
         "field_loss": total.detach(),
         "near_sdf_mae": near_sdf_mae,
         "gf_angle_deg_median": gf_angle_median,
+        "free_fp_loss": free_fp_loss.detach(),
     }
     return total, metrics
 

@@ -207,6 +207,47 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
   1. `u1` 中 `online_unified_predicted` 在 `s=6/8`（`seed=95006`）并发异步场龄较高（该分片 `field_age_p95 = 210.36 ms`）时触发 `hold=2` 急停并跌倒 1 次（`fall=1/8`）；同一种子 `seed=95006` 在独立 GPU 5 单集复测（`hold=1`）下完整无碰无跌通过，其余 `23/24` 局 `predicted` 与 `24/24` 局 `instant` 均 `0` 跌倒，**`24` 局 `online_unified_predicted` 全程 `0` 碰撞**。
   2. `u2` 中 `online_unified_predicted`（及 `instant`）各有 `2/8` 触发 `nav_timeout`（36 s 上限），源于先深入盲区触发静态失效换路后又在回程连续避让行人与静态推广，叠加外部 GPU 并发调度延迟导致总体耗时略超 36 s（期间无碰撞无跌倒）。
 
+### 4.9 Stage A v2 RFWM 闭环消融与 Gate 1 阶段性实测结论（2026-12-21）
+
+按设计规范 [2026-12-17-recurrent-field-world-model-design.md](superpowers/specs/2026-12-17-recurrent-field-world-model-design.md)（Mode 1：以循环潜变量世界模型替代 50 Hz 显式 Eikonal 建场），在分支 `feat/rfwm-stage-a`（提交 **`d748b77`**）与独立 `cu128` 环境 `.venv-field-cu128`（`torch==2.7.1+cu128`、`RTX 5090 sm_120`，仅用非 6/7 号卡）上完成 Stage A v2 完整 `R0 + DAgger R1/R2` 训练与 5 臂 × 4 套件同初态配对评测（复用了 `g1-rfwm-stage-a-v2-20261218` 的干净 `r0` 数据/权重；日志：[pipeline.log](../runs/g1-rfwm-stage-a-v2-clean-20261221/pipeline.log)，产物：[eval_dev_v2_suite1.json](../runs/g1-rfwm-stage-a-v2-clean-20261221/eval_dev_v2_suite1.json)、[eval_blind_suite1.json](../runs/g1-rfwm-stage-a-v2-clean-20261221/eval_blind_suite1.json)、[eval_blind_suite2_drift.json](../runs/g1-rfwm-stage-a-v2-clean-20261221/eval_blind_suite2_drift.json)、[eval_blind_suite4_lowfreq.json](../runs/g1-rfwm-stage-a-v2-clean-20261221/eval_blind_suite4_lowfreq.json)）。
+
+- **Gate 0 开环精度（`data_dev.pt`，DAgger R2 最佳权重）——通过**：
+  - `A1 (SingleFrame-MLP)`：`dev_field_loss = 2.313`，`near_sdf_mae = 2.87 cm`，盲区 `2.86 cm`，`gf` 角度误差 P50 `2.13°`。
+  - `A2 (GRU-NoWM)`：`dev_field_loss = 1.280`，`near_sdf_mae = 2.02 cm`，盲区 `1.92 cm`，`gf` 角度误差 P50 `1.69°`。
+  - **`M1 (RFWM Stage A)`**：`dev_field_loss = 1.330`，**`near_sdf_mae = 2.04 cm`**，盲区 **`1.94 cm`**，`gf` 角度误差 P50 **`1.76°`**（均满足 `< 2.5 cm`、`< 12°` 且盲区显著优于 `A1`）。
+
+- **Gate 1 五臂 × 四套件严格同初态配对闭环结果**（每布局 `n=16`，`exact_initial_state_matched=true`，锁定 `model_80.pt` `dd85b5d0…`）：
+
+| 评测套件 | 对照臂 | 总成功率 | 3-bar | 4-bar | Flat | Roof | 跌倒 / 碰撞 | vs FastLocal (W/L/T) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Suite 1A: `dev_v2` 名义 10 Hz (`n=80`)** | `Oracle-PF` | **82.5%** | 75.0% | 68.8% | 100.0% | 100.0% | 0 / 14 | 26W / 2L / 52T |
+| | `FastLocal-Eikonal` | 52.5% | 37.5% | 12.5% | 100.0% | 100.0% | 0 / 38 | — |
+| | `A1 (SingleFrame-MLP)` | 36.3% | 0.0% | 0.0% | 93.8% | 87.5% | 1 / 48 | 0W / 13L / 67T |
+| | `A2 (GRU-NoWM)` | 53.8% | 25.0% | 50.0% | 56.3% | 87.5% | 10 / 27 | 16W / 15L / 49T |
+| | **`M1 (RFWM Stage A)`** | **60.0%** | **50.0%** | **50.0%** | 81.3% | 68.8% | 7 / 25 | **17W / 11L / 52T (+6)** |
+| **Suite 1B: `blind` 名义 10 Hz (`n=96`)** | `Oracle-PF` | **77.1%** | 75.0% | 56.3% | 100.0% | 100.0% | 0 / 22 | 21W / 10L / 65T |
+| | `FastLocal-Eikonal` | **65.6%** | 62.5% | 34.4% | 100.0% | 100.0% | 0 / 33 | — |
+| | `A1 (SingleFrame-MLP)` | 31.3% | 0.0% | 0.0% | 93.8% | 93.8% | 0 / 64 | 0W / 33L / 63T |
+| | `A2 (GRU-NoWM)` | 51.0% | 37.5% | 40.6% | 62.5% | 87.5% | 9 / 38 | 13W / 27L / 56T |
+| | **`M1 (RFWM Stage A)`** | 59.4% | **68.8%** | 28.1% | 68.8% | 93.8% | 7 / 32 | 14W / 20L / 62T (-6) |
+| **Suite 2: `blind` SLAM 漂移 `6cm/m+2°/m` (`n=96`)** | `Oracle-PF` | 75.0% | 71.9% | 53.1% | 100.0% | 100.0% | 0 / 24 | 25W / 6L / 65T |
+| | `FastLocal-Eikonal` | 55.2% | 46.9% | 18.8% | 100.0% | 100.0% | 0 / 43 | — |
+| | `A1 (SingleFrame-MLP)` | 32.3% | 0.0% | 0.0% | 100.0% | 93.8% | 0 / 64 | 0W / 22L / 74T |
+| | `A2 (GRU-NoWM)` | 53.1% | 50.0% | 40.6% | 50.0% | 87.5% | 11 / 34 | 17W / 19L / 60T |
+| | **`M1 (RFWM Stage A)`** | **56.3%** | **56.3%** | 37.5% | 75.0% | 75.0% | 5 / 37 | **19W / 18L / 59T (+1)** |
+| **Suite 4: `blind` 5 Hz + 240 ms 黑屏 (`n=96`)** | `Oracle-PF` | 78.1% | 68.8% | 65.6% | 100.0% | 100.0% | 0 / 21 | 25W / 7L / 64T |
+| | `FastLocal-Eikonal` | **59.4%** | 53.1% | 25.0% | 100.0% | 100.0% | 0 / 39 | — |
+| | `A1 (SingleFrame-MLP)` | 33.3% | 0.0% | 0.0% | 100.0% | 100.0% | 0 / 64 | 0W / 25L / 71T |
+| | `A2 (GRU-NoWM)` | 38.5% | 18.8% | 21.9% | 75.0% | 75.0% | 7 / 51 | 7W / 27L / 62T |
+| | **`M1 (RFWM Stage A)`** | 49.0% | 25.0% | **34.4%** | 75.0% | **100.0%** | 8 / 41 | 10W / 20L / 66T (-10) |
+
+- **剥离仿真器纯推理耗时（RTX 5090）**：`RFWM` 50 Hz 混合 `P50 = 0.393 ms / P95 = 0.864 ms`（扫描帧 `0.861 / 0.889 ms`，无扫描帧 `0.391 / 0.405 ms`）vs `FastLocal-Eikonal` `P50 = 9.686 ms / P95 = 9.727 ms`（**快 11.3×**，远优于 `< 3 ms` 门禁）。
+
+- **正负结论与 Gate 1 阶段判定（越过止损线，暂未过通过线，暂缓进入 Stage B）**：
+  1. **已验证正结果**：`M1 > A2 > A1` 完整消融梯度在全部 4 套评测中均成立（`A1` 在 4 套全部跨栏上为 **`0/240`**；`M1` 相对 `A2` 分别领先 **`+6.2 / +8.4 / +3.1 / +10.4 pp`**，在最缺观测的 `5 Hz + 黑屏` 上优势最大）。在 SLAM 漂移 `6 cm/m + 2°/m` 下只看跨栏障碍（`n=64`），`M1` 为 **`46.9% (30/64)`**，显著领先 `FastLocal-Eikonal` 的 **`32.8% (21/64)`（`+14.1 pp`）**；名义盲测 3-bar 上 `M1 68.8%` 高于 `FastLocal 62.5%`。
+  2. **负结果与待修复短板**：`blind` 名义 3-bar `68.8%` 高于 `< 65%` 止损线但低于 `≥ 75%` 通过线；核心异常拖累是 **`M1`（累计 `27` 跌倒）与 `A2`（累计 `37` 跌倒）在空旷 `anchor_flat` 与低顶 `anchor_roof` 上频繁跌倒**（对比 `Oracle/FastLocal` `0` 跌倒、`A1` `1` 跌倒），拖垮了总成功率；Suite 4（无漂移 `5 Hz + 240 ms` 黑屏）上 `M1` 落后 `FastLocal`（`49.0%` vs `59.4%`），归因于训练期未覆盖稳态 `5 Hz` 周期且无漂移下 `FastLocal` 世界坐标系体素图持久存在。
+  3. **关键负结果教训（`9f0aa33 -> d748b77`）**：在 `postprocess_predicted_field()` 中对 `bf` 做单位归一化（`bf_norm > 1e-6 -> bf / bf_norm`）会把自由空间极小的原始 `bf` 噪声（约 `0.043`）放大约 `25×` 成为满强度虚假障碍墙，导致上一轮 `v2`（`9f0aa33`）闭环崩溃至 `0–8%`；已在 `d748b77` 移除并补回归单测。下一步优先定位 `anchor_flat` / `anchor_roof` 跌倒根因，再决定针对性修复重训或止损转路线。
+
 ## 5. 待处理工程卫生提示
 
 - 当前工作区位于干净本地分支 `route-a-stage2`（Stage 1 `f3ceea7`、Stage 2 基建 `0c79f5f`、Stage 2 结项 `af77fb6`、Stage 3 结项 `6459c81`、Stage 4 结项 `00e4b27`；Stage 5 代码、13 项新单测与实测结论将随本轮本地提交固化，不推送远端；`runs/` 与 `.pt` 权重不纳入 Git 提交）。

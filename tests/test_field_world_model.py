@@ -115,18 +115,27 @@ def test_field_pack_unpack_matches_cat_observation() -> None:
     post = postprocess_predicted_field(raw)
     _, post_bf, post_sdf = unpack_field_features(post)
     assert (post_sdf <= 0.5).all() and (post_sdf >= -1.0).all()
-    assert torch.allclose(post_bf[:, 0], torch.ones(2, 3))
+    assert torch.allclose(post_bf[:, 0], torch.ones(2, 3) / (3.0**0.5), atol=1e-6)
     assert torch.allclose(post_bf[:, 1:], torch.zeros(2, 10, 3))
 
     near_boundary_sdf = torch.full((2, 11), 0.49)
     small_noise = torch.full((2, 11, 3), 0.04)
-    noise_raw = pack_field_features(gf[:2], small_noise, near_boundary_sdf)
-    _, noise_bf, _ = unpack_field_features(postprocess_predicted_field(noise_raw))
+    sub_unit_gf = torch.zeros(2, 11, 3)
+    sub_unit_gf[..., 0] = 0.25
+    sub_unit_gf[:, 0, 0] = 2.0
+    noise_raw = pack_field_features(sub_unit_gf, small_noise, near_boundary_sdf)
+    post_gf, noise_bf, _ = unpack_field_features(
+        postprocess_predicted_field(noise_raw)
+    )
     assert torch.allclose(noise_bf, small_noise)
+    assert torch.allclose(post_gf[:, 0, 0], torch.ones(2), atol=1e-6)
+    assert torch.allclose(post_gf[:, 1:, 0], torch.full((2, 10), 0.25), atol=1e-6)
 
     assert RFWMConfig().max_sensor_age_steps == 20
+    assert RFWMConfig().free_space_fp_weight == 2.0
     legacy_cfg = load_rfwm_config({"ablation_mode": "full_rfwm"})
     assert legacy_cfg.max_sensor_age_steps == 10
+    assert legacy_cfg.free_space_fp_weight == 0.0
 
 
 def test_rfwm_param_budget_and_step_sequence_parity() -> None:
@@ -372,3 +381,32 @@ def test_cat_rfwm_adapter_warmup_50hz_and_reset_isolation() -> None:
     assert torch.allclose(adapter.state.hidden[1], hidden_slot1)
     assert not adapter.has_prev[0] and adapter.has_prev[1]
     assert adapter.steps_since_scan[0] == 10 and adapter.steps_since_scan[1] == 1
+
+
+def test_weighted_field_loss_penalizes_free_space_false_positives() -> None:
+    true_gf = torch.zeros(2, 11, 3)
+    true_gf[..., 0] = 0.25
+    true_bf = torch.zeros(2, 11, 3)
+    true_sdf = torch.full((2, 11), 0.5)
+    target = pack_field_features(true_gf, true_bf, true_sdf)
+
+    clean_loss, clean_metrics = weighted_field_loss(
+        target, target, config=RFWMConfig(free_space_fp_weight=2.0)
+    )
+    assert torch.isclose(clean_metrics["free_fp_loss"], torch.tensor(0.0))
+    assert torch.isclose(clean_loss, torch.tensor(0.0))
+
+    pred_bf = torch.zeros(2, 11, 3)
+    pred_bf[..., 0] = 0.8
+    pred_sdf = torch.full((2, 11), 0.15)
+    bad_pred = pack_field_features(true_gf, pred_bf, pred_sdf)
+
+    loss_with_fp, metrics_with_fp = weighted_field_loss(
+        bad_pred, target, config=RFWMConfig(free_space_fp_weight=2.0)
+    )
+    loss_no_fp, metrics_no_fp = weighted_field_loss(
+        bad_pred, target, config=RFWMConfig(free_space_fp_weight=0.0)
+    )
+    assert metrics_with_fp["free_fp_loss"] > 0.5
+    assert metrics_no_fp["free_fp_loss"] == 0.0
+    assert loss_with_fp > loss_no_fp

@@ -179,11 +179,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--episodes", type=int, default=640)
-    parser.add_argument("--max-steps", type=int, default=450)
+    parser.add_argument("--max-steps", type=int, default=800)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--seed", type=int, default=20261217)
     parser.add_argument("--scan-period-min", type=int, default=4)
-    parser.add_argument("--scan-period-max", type=int, default=8)
+    parser.add_argument("--scan-period-max", type=int, default=10)
     parser.add_argument("--scan-drop-prob", type=float, default=0.10)
     parser.add_argument("--blackout-prob", type=float, default=0.0)
     parser.add_argument("--blackout-min-steps", type=int, default=10)
@@ -273,6 +273,7 @@ def main() -> None:
 
         scan_frames: list[torch.Tensor] = []
         completed: list[dict[str, torch.Tensor]] = []
+        completed_layouts: list[str] = []
         total_scans = 0
         total_steps = 0
 
@@ -358,6 +359,7 @@ def main() -> None:
                 else:
                     policy_obs = obs
 
+                pre_scene_ids = state.scene_ids.cpu().tolist()
                 actions = teacher.predict(policy_obs)
                 next_obs, _, done, _ = env.step(actions)
                 goal_hit = (curr_xy - goal_xy).norm(dim=-1) <= 0.10
@@ -409,6 +411,7 @@ def main() -> None:
                                 "scan_frame_idx": buf_sidx[i, :length].clone(),
                             }
                         )
+                        completed_layouts.append(cases[pre_scene_ids[i]]["id"])
                         ep_len[i] = 0
                         finished_slots.append(i)
                         if not is_done:
@@ -441,6 +444,10 @@ def main() -> None:
                         adapter.reset(f_ids)
 
         completed = completed[: args.episodes]
+        completed_layouts = completed_layouts[: args.episodes]
+        layout_counts: dict[str, int] = {}
+        for layout_id in completed_layouts:
+            layout_counts[layout_id] = layout_counts.get(layout_id, 0) + 1
         n_ep = len(completed)
         t_pad = max(ep["proprio"].shape[0] for ep in completed)
 
@@ -483,6 +490,7 @@ def main() -> None:
                 args.blackout_max_steps,
             ],
             "max_sensor_age_steps": args.max_sensor_age_steps,
+            "layout_counts": layout_counts,
             "wall_s": round(time.perf_counter() - t0, 2),
         }
         payload = {
