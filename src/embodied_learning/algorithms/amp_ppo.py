@@ -193,10 +193,13 @@ def train_amp_ppo(
     output_dir: Path,
     *,
     resume: Path | None = None,
+    init_from: Path | None = None,
     git_head: str = "",
     extra_metadata: dict[str, Any] | None = None,
 ) -> Path:
     """Run vectorized AMP-PPO training and persist checkpoints + metrics."""
+    if resume is not None and init_from is not None:
+        raise ValueError("Cannot specify both resume and init_from.")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(config.seed)
@@ -235,6 +238,37 @@ def train_amp_ppo(
         torch.set_rng_state(ckpt["torch_rng"].cpu())
         if ckpt.get("cuda_rng"):
             torch.cuda.set_rng_state_all([r.cpu() for r in ckpt["cuda_rng"]])
+    elif init_from is not None:
+        ckpt = torch.load(init_from, map_location=device, weights_only=False)
+        if (
+            int(ckpt["obs_dim"]) != env.obs_dim
+            or int(ckpt["action_dim"]) != env.action_dim
+        ):
+            raise ValueError(
+                f"init_from shape mismatch: ckpt=({ckpt['obs_dim']}, "
+                f"{ckpt['action_dim']}) vs env=({env.obs_dim}, {env.action_dim})."
+            )
+        src_ac: dict[str, Tensor] = ckpt["actor_critic"]
+        expected_keys = {
+            k
+            for k in ac.state_dict()
+            if k.startswith(("obs_normalizer.", "actor."))
+        }
+        missing = expected_keys - set(src_ac)
+        if missing:
+            raise ValueError(
+                f"init_from missing actor/normalizer keys: {sorted(missing)}"
+            )
+        transfer = {k: src_ac[k] for k in expected_keys}
+        ac.load_state_dict(transfer, strict=False)
+        if "log_std" in src_ac:
+            with torch.no_grad():
+                ac.log_std.copy_(
+                    src_ac["log_std"]
+                    .to(device=device, dtype=ac.log_std.dtype)
+                    .clamp(math.log(0.25), math.log(0.55))
+                )
+        disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
 
     (output_dir / "config.json").write_text(
         json.dumps(

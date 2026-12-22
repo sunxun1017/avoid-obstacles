@@ -61,10 +61,10 @@ class CatAmpEnvOptions:
 
     num_envs: int = 256
     seed: int = 42
-    episode_length_s: float = 18.0
+    episode_length_s: float = 16.0
     target_speed_m_s: float = 0.65
     goal_radius_m: float = 0.25
-    fall_pelvis_z_m: float = 0.38
+    fall_pelvis_z_m: float = 0.50
     fall_gravity_z_max: float = -0.35
     random_pd: bool = False
     random_rfi: bool = False
@@ -73,10 +73,10 @@ class CatAmpEnvOptions:
     terminate_on_collision: bool = False
     rsi_prob: float = 0.0
     stand_hold_steps: int = 150
-    arrival_ramp_start_m: float = 0.75
-    arrival_ramp_end_m: float = 0.15
-    park_enter_radius_m: float = 0.18
-    park_exit_radius_m: float = 0.28
+    arrival_ramp_start_m: float = 0.45
+    arrival_ramp_end_m: float = 0.08
+    park_enter_radius_m: float = 0.16
+    park_exit_radius_m: float = 0.24
     foot_guidance_radius_m: float = 0.35
     rsi_category_weights: tuple[tuple[str, float], ...] | None = None
 
@@ -681,6 +681,7 @@ class CatAmpEnv:
             & feet_contact.all(dim=-1)
             & (~obstacle_collision)
         )
+        prev_settled = self.state.settled_steps.clone()
         self.state.settled_steps = torch.where(
             settled_now,
             self.state.settled_steps + 1,
@@ -691,16 +692,22 @@ class CatAmpEnv:
             ),
         )
         if self.options.stand_hold_steps > 0:
-            reached_goal = self.state.settled_steps >= self.options.stand_hold_steps
+            settled_milestone = (prev_settled < self.options.stand_hold_steps) & (
+                self.state.settled_steps >= self.options.stand_hold_steps
+            )
+            reached_goal = settled_milestone
+            task_reward = task_reward + 1.0 * settled_milestone.to(
+                dtype=torch.float32
+            )
         else:
             reached_goal = in_goal
+            task_reward = task_reward + 3.0 * reached_goal.to(dtype=torch.float32)
 
         reached_goal_once_out = self.state.reached_goal_once.clone()
-        task_reward = task_reward + 3.0 * reached_goal.to(dtype=torch.float32)
 
         no_col = (~obstacle_collision).to(dtype=torch.float32)
         amp_style_scale = move_weight * no_col
-        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.30).to(
+        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.22).to(
             dtype=torch.float32
         )
         stand_style_sub = stand_gate * stand_quality * no_col
@@ -709,9 +716,15 @@ class CatAmpEnv:
             data.projected_gravity_b[:, 2] > self.options.fall_gravity_z_max
         )
         timeout = self.step_count >= self.max_steps
-        dones = reached_goal | fall | timeout
+        if self.options.stand_hold_steps > 0:
+            dones = fall | timeout
+        else:
+            dones = reached_goal | fall | timeout
         if self.options.terminate_on_collision:
             dones = dones | obstacle_collision
+            task_reward = task_reward - 3.0 * obstacle_collision.to(
+                dtype=torch.float32
+            )
 
         amp_valid = (~dones) & (~obstacle_collision) & (move_weight > 0.5)
 

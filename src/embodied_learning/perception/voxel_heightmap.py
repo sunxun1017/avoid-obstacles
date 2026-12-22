@@ -31,7 +31,7 @@ CEIL_DX: tuple[float, ...] = (-0.20, 0.00, 0.20, 0.40, 0.60, 0.80, 1.00)
 CEIL_DY: tuple[float, ...] = (-0.25, 0.00, 0.25)
 CEIL_HEIGHTMAP_DIM: int = len(CEIL_DX) * len(CEIL_DY)
 
-FOOT_AHEAD_DX: tuple[float, ...] = (-0.06, 0.00, 0.06, 0.12, 0.18, 0.24)
+FOOT_AHEAD_DX: tuple[float, ...] = (-0.14, -0.06, 0.00, 0.06, 0.12, 0.18, 0.24)
 
 
 def rebuild_voxel_foot_guidance(

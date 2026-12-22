@@ -18,11 +18,12 @@ AMP_FIELD_TASK_SCALES: dict[str, float] = {
     "field_forward_vel": 0.45,
     "field_vel_track": 0.25,
     "progress_potential": 0.40,
+    "goal_proximity": 0.60,
     "heading_align": 0.22,
     "open_upright_waist": 0.25,
     "feet_gf_align": 0.35,
     "swing_foot_clearance": 0.40,
-    "standing_stability": 0.90,
+    "standing_stability": 1.50,
     "orth_vel_penalty": -0.25,
     "near_intrusion": -0.45,
     "collision_penalty": -2.00,
@@ -115,7 +116,7 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
         mw = torch.ones_like(x.target_speed_m_s)
 
     if x.goal_dist_m is not None:
-        stand_gate = (1.0 - mw) * (x.goal_dist_m <= 0.30).to(dtype=torch.float32)
+        stand_gate = (1.0 - mw) * (x.goal_dist_m <= 0.22).to(dtype=torch.float32)
     else:
         stand_gate = torch.zeros_like(mw)
 
@@ -138,6 +139,16 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     else:
         progress_potential = torch.zeros_like(field_forward_vel)
 
+    if x.goal_dist_m is not None:
+        prox = (1.0 - x.goal_dist_m / 0.60).clamp(0.0, 1.0).square()
+        if x.pelvis_z_w is not None:
+            upright_ok = (x.pelvis_z_w >= 0.58).to(dtype=torch.float32)
+        else:
+            upright_ok = torch.ones_like(prox)
+        goal_proximity = prox * upright_ok
+    else:
+        goal_proximity = torch.zeros_like(field_forward_vel)
+
     v_orth_sq = (
         (v_xy - proj_speed.unsqueeze(-1) * unit_dir_xy).square().sum(dim=-1)
     )
@@ -154,13 +165,22 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     else:
         heading_align = torch.zeros_like(field_forward_vel)
 
-    # Open-space upright waist recovery (active when moving OR standing at goal).
+    # Open-space upright waist & pelvis height (active when moving OR at goal).
     open_head_mask = (x.head_sdf_m > 0.35).to(dtype=torch.float32)
     waist_pitch = x.joint_pos[:, 14]
     active_gate = torch.maximum(moving_gate * mw, stand_gate)
-    open_upright_waist = (
-        torch.exp(-waist_pitch.square() / 0.08) * open_head_mask * active_gate
-    )
+    waist_ok = torch.exp(-waist_pitch.square() / 0.08)
+    if x.pelvis_z_w is not None:
+        floor_h = (
+            x.feet_under_obs_h.amax(dim=-1)
+            if x.feet_under_obs_h is not None
+            else 0.0
+        )
+        pelvis_rel_z = x.pelvis_z_w - floor_h
+        pelvis_ok = torch.exp(-((pelvis_rel_z - 0.76) / 0.12).square())
+        open_upright_waist = waist_ok * pelvis_ok * open_head_mask * active_gate
+    else:
+        open_upright_waist = waist_ok * open_head_mask * active_gate
 
     # CAT-style swing-foot alignment along upward foot guidance near obstacles.
     if x.feet_vel_w is not None and x.feet_gf_w is not None:
@@ -187,19 +207,25 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
     else:
         feet_gf_align = torch.zeros_like(field_forward_vel)
 
-    # Voxel-heightmap swing-foot clearance target ahead of either foot.
+    # Voxel-heightmap swing-foot clearance target for both lead & trailing feet.
     if x.feet_z_w is not None and x.feet_ahead_obs_h is not None:
-        max_obs_h = x.feet_ahead_obs_h.max(dim=-1).values
-        active = ((max_obs_h > 0.02) & (x.head_sdf_m > 0.40)).to(
-            dtype=torch.float32
-        )
-        target_z = (max_obs_h + 0.08).clamp(0.12, 0.32)
-        max_foot_z = x.feet_z_w.max(dim=-1).values
-        lift_progress = (
-            (max_foot_z - 0.05) / (target_z - 0.05).clamp_min(0.06)
+        obs_h = x.feet_ahead_obs_h
+        foot_need = (obs_h > 0.02) & (x.head_sdf_m.unsqueeze(-1) > 0.40)
+        target_z = (obs_h + 0.08).clamp(0.12, 0.32)
+        per_foot_lift = (
+            (x.feet_z_w - 0.05) / (target_z - 0.05).clamp_min(0.06)
         ).clamp(0.0, 1.0)
+        if x.feet_contact is not None and x.feet_under_obs_h is not None:
+            swing = (~(x.feet_contact > 0.5)) | (
+                x.feet_z_w > x.feet_under_obs_h + 0.03
+            )
+            active_mask = foot_need & swing
+        else:
+            active_mask = foot_need
         swing_foot_clearance = (
-            lift_progress * active * (proj_speed / 0.15).clamp(0.0, 1.0) * mw
+            (per_foot_lift * active_mask.to(dtype=torch.float32)).amax(dim=-1)
+            * (proj_speed / 0.15).clamp(0.0, 1.0)
+            * mw
         )
     else:
         swing_foot_clearance = torch.zeros_like(field_forward_vel)
@@ -242,6 +268,7 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
         "field_forward_vel": field_forward_vel,
         "field_vel_track": field_vel_track,
         "progress_potential": progress_potential,
+        "goal_proximity": goal_proximity,
         "heading_align": heading_align,
         "open_upright_waist": open_upright_waist,
         "feet_gf_align": feet_gf_align,
@@ -262,10 +289,10 @@ def aggregate_amp_field_task_reward(
     *,
     dt: float = 0.02,
 ) -> Tensor:
-    """Aggregate v2 task reward on a bounded [-2, 2] scale aligned with AMP."""
+    """Aggregate v2.1 task reward on a bounded [-2.5, 2.2] scale with AMP."""
     if set(terms) != set(scales) or not math.isfinite(dt) or dt <= 0.0:
         raise ValueError("AMP task reward terms/scales mismatch or invalid dt.")
     total = sum(
         torch.where(torch.isfinite(v), v, 0.0) * scales[k] for k, v in terms.items()
     )
-    return total.clamp(-2.0, 2.0)
+    return total.clamp(-2.5, 2.2)

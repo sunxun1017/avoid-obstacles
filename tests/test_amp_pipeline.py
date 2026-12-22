@@ -501,52 +501,73 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
     upper = torch.full((29,), 2.0)
     default_q = torch.zeros(29)
 
-    # Batch of 4:
-    # 0: standing on top of step (is_step_env=True, grad_z=1.0, sdf=0.01)
+    # Batch of 6:
+    # 0: standing on top of step, walking (is_step_env=True, grad_z=1.0)
     # 1: foot hitting bar side (is_step_env=False, grad_z=0.0, sdf=0.01)
     # 2: standing still at start (goal_dist=4.4, move_weight=1.0)
     # 3: standing upright inside goal (goal_dist=0.10, move_weight=0.0)
+    # 4: collapsed squat inside goal (pelvis_z=0.42, goal_dist=0.10)
+    # 5: trailing foot lifting over bar while lead foot is planted
     inputs = AmpFieldRewardInputs(
         root_vel_w=torch.tensor(
-            [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+            [
+                [0.6, 0.0, 0.0],
+                [0.6, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+            ]
         ),
-        root_field_dir_w=torch.tensor(
-            [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
-        ),
-        target_speed_m_s=torch.tensor([0.6, 0.6, 0.6, 0.0]),
-        head_sdf_m=torch.tensor([1.0, 1.0, 1.0, 1.0]),
+        root_field_dir_w=torch.tensor([[1.0, 0.0, 0.0]] * 6),
+        target_speed_m_s=torch.tensor([0.6, 0.6, 0.6, 0.0, 0.0, 0.6]),
+        head_sdf_m=torch.full((6,), 1.0),
         feet_sdf_m=torch.tensor(
-            [[0.01, 0.01], [0.01, 0.15], [0.5, 0.5], [0.5, 0.5]]
+            [
+                [0.01, 0.01],
+                [0.01, 0.15],
+                [0.5, 0.5],
+                [0.5, 0.5],
+                [0.5, 0.5],
+                [0.2, 0.2],
+            ]
         ),
-        hands_sdf_m=torch.full((4, 2), 0.5),
-        knees_sdf_m=torch.full((4, 2), 0.5),
-        shoulders_sdf_m=torch.full((4, 2), 0.5),
-        joint_pos=torch.zeros(4, 29),
+        hands_sdf_m=torch.full((6, 2), 0.5),
+        knees_sdf_m=torch.full((6, 2), 0.5),
+        shoulders_sdf_m=torch.full((6, 2), 0.5),
+        joint_pos=torch.zeros(6, 29),
         soft_lower=lower,
         soft_upper=upper,
-        torques=torch.zeros(4, 29),
-        actions=torch.zeros(4, 29),
-        last_actions=torch.zeros(4, 29),
-        last_last_actions=torch.zeros(4, 29),
-        obstacle_collision=torch.zeros(4, dtype=torch.bool),
-        root_heading_xy_w=torch.tensor(
-            [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]]
-        ),
+        torques=torch.zeros(6, 29),
+        actions=torch.zeros(6, 29),
+        last_actions=torch.zeros(6, 29),
+        last_last_actions=torch.zeros(6, 29),
+        obstacle_collision=torch.zeros(6, dtype=torch.bool),
+        root_heading_xy_w=torch.tensor([[1.0, 0.0]] * 6),
         feet_z_w=torch.tensor(
-            [[0.12, 0.12], [0.16, 0.02], [0.02, 0.02], [0.02, 0.02]]
+            [
+                [0.12, 0.12],
+                [0.16, 0.02],
+                [0.02, 0.02],
+                [0.02, 0.02],
+                [0.02, 0.02],
+                [0.02, 0.18],
+            ]
         ),
-        root_ang_vel_b=torch.zeros(4, 3),
+        root_ang_vel_b=torch.zeros(6, 3),
         default_joint_pos=default_q,
-        pelvis_z_w=torch.tensor([0.89, 0.77, 0.77, 0.77]),
-        goal_dist_m=torch.tensor([2.0, 2.0, 4.4, 0.10]),
-        prev_goal_dist_m=torch.tensor([2.012, 2.0, 4.4, 0.10]),
-        move_weight=torch.tensor([1.0, 1.0, 1.0, 0.0]),
+        pelvis_z_w=torch.tensor([0.89, 0.77, 0.77, 0.77, 0.42, 0.77]),
+        goal_dist_m=torch.tensor([2.0, 2.0, 4.4, 0.10, 0.10, 2.0]),
+        prev_goal_dist_m=torch.tensor([2.012, 2.0, 4.4, 0.10, 0.10, 2.01]),
+        move_weight=torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0, 1.0]),
         feet_vel_w=torch.tensor(
             [
                 [[0.4, 0.0, 0.0], [0.0, 0.0, 0.0]],
                 [[0.3, 0.0, 0.5], [0.0, 0.0, 0.0]],
                 [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
                 [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.3, 0.0, 0.3]],
             ]
         ),
         feet_gf_w=torch.tensor(
@@ -555,6 +576,8 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
                 [[0.3, 0.0, 0.5], [0.3, 0.0, 0.5]],
                 [[0.3, 0.0, 0.5], [0.3, 0.0, 0.5]],
                 [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
+                [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
+                [[0.6, 0.0, 0.0], [0.3, 0.0, 0.5]],
             ]
         ),
         feet_sdf_grad_w=torch.tensor(
@@ -563,27 +586,129 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
                 [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
                 [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
                 [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+                [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+                [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
             ]
         ),
         feet_contact=torch.tensor(
-            [[True, True], [False, True], [True, True], [True, True]]
+            [
+                [True, True],
+                [False, True],
+                [True, True],
+                [True, True],
+                [True, True],
+                [True, False],
+            ]
         ),
         feet_ahead_obs_h=torch.tensor(
-            [[0.0, 0.0], [0.12, 0.12], [0.12, 0.12], [0.0, 0.0]]
+            [
+                [0.0, 0.0],
+                [0.12, 0.12],
+                [0.12, 0.12],
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [0.0, 0.12],
+            ]
         ),
         feet_under_obs_h=torch.tensor(
-            [[0.12, 0.12], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+            [
+                [0.12, 0.12],
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [0.0, 0.0],
+            ]
         ),
-        is_step_env=torch.tensor([True, False, False, False]),
+        is_step_env=torch.tensor([True, False, False, False, False, False]),
     )
     terms = compute_amp_field_task_terms(inputs)
+    rew = aggregate_amp_field_task_reward(terms, dt=0.02)
     assert float(terms["near_intrusion"][0].item()) == 0.0
     assert float(terms["near_intrusion"][1].item()) > 0.5
     assert float(terms["standing_stability"][2].item()) == 0.0
+    assert float(terms["goal_proximity"][2].item()) == 0.0
     assert float(terms["field_forward_vel"][2].item()) == 0.0
     assert float(terms["feet_gf_align"][2].item()) == 0.0
     assert float(terms["swing_foot_clearance"][2].item()) == 0.0
+    assert float(terms["goal_proximity"][3].item()) > 0.6
     assert float(terms["standing_stability"][3].item()) > 0.75
     assert float(terms["open_upright_waist"][3].item()) > 0.9
+    # Peak standing inside goal beats normal walking reward.
+    assert float(rew[3].item()) > float(rew[0].item())
+    # Collapsed pelvis gets 0 goal_proximity and suppressed upright waist.
+    assert float(terms["goal_proximity"][4].item()) == 0.0
+    assert float(terms["open_upright_waist"][4].item()) < 0.05
+    # Both lead and trailing swing feet receive lift rewards.
     assert float(terms["feet_gf_align"][1].item()) > 0.5
     assert float(terms["swing_foot_clearance"][1].item()) > 0.5
+    assert float(terms["swing_foot_clearance"][5].item()) > 0.7
+
+
+def test_amp_ppo_init_from_resets_critic(tmp_path: Path) -> None:
+    from embodied_learning.algorithms.amp_ppo import (
+        AmpPpoConfig,
+        load_amp_policy,
+        train_amp_ppo,
+    )
+
+    class _DummyEnv:
+        def __init__(self) -> None:
+            self.num_envs = 8
+            self.obs_dim = 16
+            self.action_dim = 6
+            self.device = torch.device("cpu")
+
+        def reset(self) -> torch.Tensor:
+            return torch.zeros(self.num_envs, self.obs_dim)
+
+        def step(self, actions: torch.Tensor):
+            obs = torch.randn(self.num_envs, self.obs_dim)
+            rew = torch.ones(self.num_envs) * 0.2
+            dones = torch.zeros(self.num_envs, dtype=torch.bool)
+            amp_t = torch.randn(self.num_envs, AMP_FRAME_DIM)
+            amp_n = amp_t + 0.05 * torch.randn(self.num_envs, AMP_FRAME_DIM)
+            return (
+                obs,
+                rew,
+                dones,
+                {"amp_s_t": amp_t, "amp_s_next": amp_n, "amp_valid": ~dones},
+            )
+
+    s_t = torch.randn(32, AMP_FRAME_DIM)
+    bank = AmpMotionBank(
+        s_t=s_t,
+        s_next=s_t + 0.02 * torch.randn_like(s_t),
+        category_ids=torch.zeros(32, dtype=torch.int64),
+        categories=("low_obstacle", "irregular", "overhead", "dodge", "locomotion"),
+        clips=(),
+        manifest_digest="init_test",
+    )
+    cfg1 = AmpPpoConfig(
+        iterations=2,
+        rollout_steps=4,
+        epochs=1,
+        mini_batches=2,
+        hidden_dims=(32, 16),
+        save_interval=2,
+        amp=AmpConfig(disc_hidden_dims=(32, 16), disc_batch_size=16),
+        seed=1,
+    )
+    env = _DummyEnv()
+    ckpt1 = train_amp_ppo(env, bank, cfg1, tmp_path / "src")
+    _, src_meta = load_amp_policy(ckpt1, device="cpu")
+    assert src_meta["completed_iterations"] == 2
+
+    cfg2 = AmpPpoConfig(
+        iterations=1,
+        rollout_steps=4,
+        epochs=1,
+        mini_batches=2,
+        hidden_dims=(32, 16),
+        save_interval=1,
+        amp=AmpConfig(disc_hidden_dims=(32, 16), disc_batch_size=16),
+        seed=2,
+    )
+    ckpt2 = train_amp_ppo(env, bank, cfg2, tmp_path / "dst", init_from=ckpt1)
+    _, dst_meta = load_amp_policy(ckpt2, device="cpu")
+    assert dst_meta["completed_iterations"] == 1

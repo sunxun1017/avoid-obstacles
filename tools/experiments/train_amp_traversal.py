@@ -173,8 +173,9 @@ def evaluate_policy(
         opts = CatAmpEnvOptions(
             num_envs=num_episodes_per_scene,
             seed=seed + scene_id,
-            episode_length_s=18.0,
+            episode_length_s=16.0,
             stand_hold_steps=150,
+            fall_pelvis_z_m=0.50,
             random_pd=False,
             random_rfi=False,
             rfi_amplitude_multiplier=0.0,
@@ -275,6 +276,9 @@ def main() -> None:
     parser.add_argument("--iterations", type=int, default=300)
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--init-from", type=Path, default=None)
+    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--terminate-on-collision", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -342,11 +346,14 @@ def main() -> None:
 
     iters = 30 if args.mode == "smoke" else args.iterations
     save_int = 15 if args.mode == "smoke" else 50
+    fall_pelvis_z = 0.55 if args.specialist == "hurdle_step" else 0.50
     opts = CatAmpEnvOptions(
         num_envs=args.num_envs,
         seed=args.seed,
-        episode_length_s=18.0,
+        episode_length_s=16.0,
         stand_hold_steps=150,
+        fall_pelvis_z_m=fall_pelvis_z,
+        terminate_on_collision=args.terminate_on_collision,
         random_pd=False,
         random_rfi=False,
         rfi_amplitude_multiplier=0.0,
@@ -362,6 +369,7 @@ def main() -> None:
         rollout_steps=32,
         epochs=5,
         mini_batches=8,
+        learning_rate=args.learning_rate,
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
@@ -380,10 +388,13 @@ def main() -> None:
             cfg,
             out / "train",
             resume=args.resume,
+            init_from=args.init_from,
             git_head=_git_head(),
             extra_metadata={
                 "mode": args.mode,
                 "specialist": args.specialist,
+                "init_from": str(args.init_from) if args.init_from else None,
+                "terminate_on_collision": args.terminate_on_collision,
                 "env_options": vars(opts),
             },
         )
