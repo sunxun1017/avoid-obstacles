@@ -1,0 +1,227 @@
+"""Pure-PyTorch 2D voxel heightmap extraction and foot guidance rebuilding."""
+
+from __future__ import annotations
+
+import math
+
+import torch
+from torch import Tensor
+
+from embodied_learning.perception.voxel_field import VoxelPotentialField
+
+GROUND_DX: tuple[float, ...] = (
+    -0.20,
+    -0.10,
+    0.00,
+    0.10,
+    0.20,
+    0.30,
+    0.40,
+    0.50,
+    0.60,
+    0.70,
+    0.80,
+    0.90,
+    1.00,
+)
+GROUND_DY: tuple[float, ...] = (-0.30, -0.15, 0.00, 0.15, 0.30)
+GROUND_HEIGHTMAP_DIM: int = len(GROUND_DX) * len(GROUND_DY)
+
+CEIL_DX: tuple[float, ...] = (-0.20, 0.00, 0.20, 0.40, 0.60, 0.80, 1.00)
+CEIL_DY: tuple[float, ...] = (-0.25, 0.00, 0.25)
+CEIL_HEIGHTMAP_DIM: int = len(CEIL_DX) * len(CEIL_DY)
+
+FOOT_AHEAD_DX: tuple[float, ...] = (-0.06, 0.00, 0.06, 0.12, 0.18, 0.24)
+
+
+def rebuild_voxel_foot_guidance(
+    field: VoxelPotentialField, *, foot_radius_m: float = 0.35
+) -> Tensor:
+    """Reblend voxel guidance with a larger tangent radius for foot swing."""
+    if not math.isfinite(foot_radius_m) or foot_radius_m <= 0.0:
+        raise ValueError("foot_radius_m must be finite and positive.")
+
+    normal = torch.where(
+        torch.isfinite(field.sdf_gradient),
+        field.sdf_gradient,
+        torch.zeros_like(field.sdf_gradient),
+    )
+    unit_normal = normal / normal.norm(dim=-1, keepdim=True).clamp_min(1e-9)
+    geo_grad = torch.where(
+        torch.isfinite(field.geodesic_gradient),
+        field.geodesic_gradient,
+        torch.zeros_like(field.geodesic_gradient),
+    )
+    attraction = -geo_grad
+    tangent = (
+        attraction
+        - (attraction * unit_normal).sum(dim=-1, keepdim=True) * unit_normal
+    )
+    sdf_safe = torch.where(
+        torch.isfinite(field.sdf), field.sdf, torch.full_like(field.sdf, 1e6)
+    )
+    t = (sdf_safe.clamp_min(0.0) / foot_radius_m).clamp(0.0, 1.0)
+    weight = (1.0 - t * t * (3.0 - 2.0 * t)).unsqueeze(-1)
+    mixed = (1.0 - weight) * attraction + weight * tangent
+    occ_known = field.occupied & field.known
+    mixed = torch.where(occ_known.unsqueeze(-1), unit_normal, mixed)
+    mixed = torch.where(field.known.unsqueeze(-1), mixed, torch.zeros_like(mixed))
+    direction = mixed / mixed.norm(dim=-1, keepdim=True).clamp_min(1e-9)
+    orig_speed = field.guidance.norm(dim=-1, keepdim=True)
+    return (direction * orig_speed).to(dtype=torch.float32)
+
+
+def _grid_offsets(
+    dx_vals: tuple[float, ...], dy_vals: tuple[float, ...], device: torch.device
+) -> Tensor:
+    xs = torch.tensor(dx_vals, dtype=torch.float32, device=device)
+    ys = torch.tensor(dy_vals, dtype=torch.float32, device=device)
+    gx, gy = torch.meshgrid(xs, ys, indexing="ij")
+    return torch.stack((gx, gy), dim=-1).reshape(-1, 2)
+
+
+class VoxelHeightmapBank:
+    """GPU-batched local ground/ceiling heightmaps derived from 3D voxels."""
+
+    def __init__(
+        self,
+        fields: tuple[VoxelPotentialField, ...],
+        *,
+        device: str | torch.device = "cpu",
+        low_z_cutoff_m: float = 0.60,
+        open_ceiling_m: float = 2.0,
+    ) -> None:
+        if not fields:
+            raise ValueError("VoxelHeightmapBank requires at least one field.")
+        self.device = torch.device(device)
+        self.ground_grids: list[Tensor] = []
+        self.ceil_grids: list[Tensor] = []
+        self.origins_xy: list[tuple[float, float]] = []
+        self.voxel_sizes: list[float] = []
+
+        for field in fields:
+            occ = field.occupied.to(device=self.device, dtype=torch.bool)
+            vs = float(field.voxel_size)
+            ox, oy, oz = (float(c) for c in field.origin)
+            nz = occ.shape[2]
+            z_coords = oz + torch.arange(
+                nz, device=self.device, dtype=torch.float32
+            ) * vs
+            z_grid = z_coords.view(1, 1, nz).expand_as(occ)
+
+            low_occ = occ & (z_grid <= low_z_cutoff_m)
+            low_vals = torch.where(
+                low_occ, z_grid, torch.full_like(z_grid, -1e6)
+            )
+            has_low = low_occ.any(dim=-1)
+            ground_h = torch.where(
+                has_low,
+                (low_vals.amax(dim=-1) + 0.5 * vs).clamp(0.0, 0.65),
+                torch.zeros_like(low_vals[..., 0]),
+            )
+
+            ceil_occ = occ & (z_grid > low_z_cutoff_m)
+            ceil_vals = torch.where(
+                ceil_occ, z_grid, torch.full_like(z_grid, 1e6)
+            )
+            has_ceil = ceil_occ.any(dim=-1)
+            ceil_h = torch.where(
+                has_ceil,
+                (ceil_vals.amin(dim=-1) - 0.5 * vs).clamp(
+                    low_z_cutoff_m, open_ceiling_m
+                ),
+                torch.full_like(ceil_vals[..., 0], open_ceiling_m),
+            )
+
+            self.ground_grids.append(ground_h.contiguous())
+            self.ceil_grids.append(ceil_h.contiguous())
+            self.origins_xy.append((ox, oy))
+            self.voxel_sizes.append(vs)
+
+        self.ground_offsets = _grid_offsets(GROUND_DX, GROUND_DY, self.device)
+        self.ceil_offsets = _grid_offsets(CEIL_DX, CEIL_DY, self.device)
+        self.foot_ahead_dx = torch.tensor(
+            FOOT_AHEAD_DX, dtype=torch.float32, device=self.device
+        )
+
+    @property
+    def num_scenes(self) -> int:
+        return len(self.ground_grids)
+
+    def _sample_2d(
+        self, grids: list[Tensor], points_xy: Tensor, scene_ids: Tensor
+    ) -> Tensor:
+        batch, num_pts, _ = points_xy.shape
+        out = torch.zeros((batch, num_pts), dtype=torch.float32, device=self.device)
+        for scene_id, grid in enumerate(grids):
+            sel = torch.nonzero(scene_ids == scene_id, as_tuple=True)[0]
+            if sel.numel() == 0:
+                continue
+            ox, oy = self.origins_xy[scene_id]
+            vs = self.voxel_sizes[scene_id]
+            nx, ny = grid.shape
+            pts = points_xy[sel]
+            ix = ((pts[..., 0] - ox) / vs).clamp(0.0, nx - 1.0001)
+            iy = ((pts[..., 1] - oy) / vs).clamp(0.0, ny - 1.0001)
+            x0 = ix.long()
+            y0 = iy.long()
+            x1 = (x0 + 1).clamp_max(nx - 1)
+            y1 = (y0 + 1).clamp_max(ny - 1)
+            fx = ix - x0.to(ix.dtype)
+            fy = iy - y0.to(iy.dtype)
+            v00 = grid[x0, y0]
+            v10 = grid[x1, y0]
+            v01 = grid[x0, y1]
+            v11 = grid[x1, y1]
+            interp = (
+                v00 * (1.0 - fx) * (1.0 - fy)
+                + v10 * fx * (1.0 - fy)
+                + v01 * (1.0 - fx) * fy
+                + v11 * fx * fy
+            )
+            out[sel] = interp
+        return out
+
+    def _unit_heading(self, heading_xy: Tensor) -> Tensor:
+        norm = heading_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        return heading_xy / norm
+
+    def _local_to_world(
+        self, origin_xy: Tensor, heading_xy: Tensor, offsets: Tensor
+    ) -> Tensor:
+        h = self._unit_heading(heading_xy)
+        hx = h[:, 0:1]
+        hy = h[:, 1:2]
+        dx = offsets[:, 0].unsqueeze(0)
+        dy = offsets[:, 1].unsqueeze(0)
+        wx = origin_xy[:, 0:1] + dx * hx - dy * hy
+        wy = origin_xy[:, 1:2] + dx * hy + dy * hx
+        return torch.stack((wx, wy), dim=-1)
+
+    def sample_local_maps(
+        self, root_xy: Tensor, heading_xy: Tensor, scene_ids: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """Sample yaw-aligned local ground [B, 65] and ceiling [B, 21] maps."""
+        g_pts = self._local_to_world(root_xy, heading_xy, self.ground_offsets)
+        c_pts = self._local_to_world(root_xy, heading_xy, self.ceil_offsets)
+        ground_h = self._sample_2d(self.ground_grids, g_pts, scene_ids)
+        ceil_h = self._sample_2d(self.ceil_grids, c_pts, scene_ids)
+        return ground_h, ceil_h
+
+    def sample_foot_obstacle_height(
+        self, feet_xy: Tensor, heading_xy: Tensor, scene_ids: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """Sample ground height under each foot and max height ahead of it."""
+        foot_under_h = self._sample_2d(self.ground_grids, feet_xy, scene_ids)
+        h = self._unit_heading(heading_xy)
+        # [B, 1, 6, 2]
+        delta = self.foot_ahead_dx.view(1, 1, -1, 1) * h.view(-1, 1, 1, 2)
+        ahead_pts = feet_xy.unsqueeze(2) + delta
+        batch, n_feet, n_ahead, _ = ahead_pts.shape
+        sampled = self._sample_2d(
+            self.ground_grids,
+            ahead_pts.reshape(batch, n_feet * n_ahead, 2),
+            scene_ids,
+        )
+        foot_ahead_max_h = sampled.reshape(batch, n_feet, n_ahead).amax(dim=-1)
+        return foot_under_h, foot_ahead_max_h

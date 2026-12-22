@@ -270,6 +270,7 @@ def train_amp_ppo(
         task_rew_sum = 0.0
         style_rew_sum = 0.0
         goal_hits = 0
+        settled_stands = 0
         collisions = 0
         falls = 0
         amp_t_list: list[Tensor] = []
@@ -285,7 +286,13 @@ def train_amp_ppo(
             amp_s_t = infos["amp_s_t"]
             amp_s_next = infos["amp_s_next"]
             amp_valid = infos.get("amp_valid", ~dones.bool())
+            amp_style_scale = infos.get("amp_style_scale")
+            stand_style_sub = infos.get("stand_style_sub")
             style_rew = disc.predict_style_reward(amp_s_t, amp_s_next)
+            if amp_style_scale is not None:
+                style_rew = style_rew * amp_style_scale
+            if stand_style_sub is not None:
+                style_rew = (style_rew + stand_style_sub).clamp(0.0, 1.0)
             total_rew = disc.combine_rewards(task_rew, style_rew)
 
             act_buf[step_idx] = action
@@ -304,6 +311,8 @@ def train_amp_ppo(
             style_rew_sum += float(style_rew.mean().item())
             if "reached_goal" in infos:
                 goal_hits += int(infos["reached_goal"].sum().item())
+            if "settled_stand" in infos:
+                settled_stands += int(infos["settled_stand"].sum().item())
             if "obstacle_collision" in infos:
                 collisions += int(infos["obstacle_collision"].sum().item())
             if "fall" in infos:
@@ -437,6 +446,7 @@ def train_amp_ppo(
             "reward/task_mean": task_rew_sum / t_steps,
             "reward/style_mean": style_rew_sum / t_steps,
             "events/goal_hits": float(goal_hits),
+            "events/settled_stands": float(settled_stands),
             "events/collisions": float(collisions),
             "events/falls": float(falls),
             **disc_metrics,

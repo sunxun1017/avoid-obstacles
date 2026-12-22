@@ -97,14 +97,17 @@ def build_phase2_manifest(
         elif specialist == "hurdle_step":
             scenes = [
                 flat,
-                _hurdle_scene("bar_08", (0.08,)),
+                _hurdle_scene("bar_04", (0.04,)),
+                _hurdle_scene("bar_07", (0.07,)),
                 _hurdle_scene("bar_10", (0.10,)),
-                _hurdle_scene("bar_12", (0.12,)),
-                _hurdle_scene("bar_14", (0.14,)),
+                _hurdle_scene("bar_13", (0.13,)),
+                _hurdle_scene("bar_16", (0.16,)),
+                _hurdle_scene("bars3_08_10_08", (0.08, 0.10, 0.08)),
                 _hurdle_scene("bars3_10_12_10", (0.10, 0.12, 0.10)),
-                _step_scene("step_10", 0.10),
-                _step_scene("step_12", 0.12),
-                _step_scene("step_15", 0.15),
+                _step_scene("step_06", 0.06),
+                _step_scene("step_09", 0.09),
+                _step_scene("step_13", 0.13),
+                _step_scene("step_16", 0.16),
             ]
         else:
             scenes = [
@@ -170,6 +173,8 @@ def evaluate_policy(
         opts = CatAmpEnvOptions(
             num_envs=num_episodes_per_scene,
             seed=seed + scene_id,
+            episode_length_s=18.0,
+            stand_hold_steps=150,
             random_pd=False,
             random_rfi=False,
             rfi_amplitude_multiplier=0.0,
@@ -188,10 +193,15 @@ def evaluate_policy(
             done_ever = torch.zeros(
                 num_episodes_per_scene, dtype=torch.bool, device=device
             )
-            reached = torch.zeros_like(done_ever)
+            reached_once = torch.zeros_like(done_ever)
+            settled_stand_2s = torch.zeros_like(done_ever)
+            consec_strict = torch.zeros(
+                num_episodes_per_scene, dtype=torch.int64, device=device
+            )
             collided = torch.zeros_like(done_ever)
             fell = torch.zeros_like(done_ever)
             min_head_z = torch.full((num_episodes_per_scene,), 9.9, device=device)
+            max_foot_z = torch.zeros(num_episodes_per_scene, device=device)
 
             for _ in range(env.max_steps):
                 act = ac.act_deterministic(obs)
@@ -204,23 +214,38 @@ def evaluate_policy(
                 max_x = torch.where(active, torch.maximum(max_x, x_now), max_x)
                 collided |= active & infos["obstacle_collision"]
                 fell |= active & infos["fall"]
-                reached |= active & infos["reached_goal"]
+                reached_once |= active & infos["reached_goal_once"]
+                consec_strict = torch.where(
+                    active & infos["strict_settled_now"],
+                    consec_strict + 1,
+                    torch.where(
+                        active, torch.zeros_like(consec_strict), consec_strict
+                    ),
+                )
+                settled_stand_2s |= active & (consec_strict >= 100)
                 min_head_z = torch.where(
                     active, torch.minimum(min_head_z, infos["head_z"]), min_head_z
+                )
+                max_foot_z = torch.where(
+                    active,
+                    torch.maximum(max_foot_z, infos["feet_z"].amax(dim=-1)),
+                    max_foot_z,
                 )
                 done_ever |= dones
                 if done_ever.all():
                     break
 
-            safe_success = reached & (~collided) & (~fell)
+            safe_success = settled_stand_2s & (~collided) & (~fell)
             results[scene.id] = {
                 "n": num_episodes_per_scene,
                 "safe_success": int(safe_success.sum().item()),
-                "reached_goal": int(reached.sum().item()),
+                "reached_goal_once": int(reached_once.sum().item()),
+                "settled_stand": int(settled_stand_2s.sum().item()),
                 "collision": int(collided.sum().item()),
                 "fall": int(fell.sum().item()),
                 "forward_dx_median": float((max_x - x0).median().item()),
                 "min_head_z_median": float(min_head_z.median().item()),
+                "max_foot_z_median": float(max_foot_z.median().item()),
             }
         finally:
             env.close()
@@ -281,28 +306,20 @@ def main() -> None:
     cache_dir = out / "train_field_cache"
     cache_manifest = prepare_fields(manifest, cache_dir)
     bank = load_field_cache(cache_manifest.path, manifest, device=args.device)
-    motion_bank = AmpMotionBank.from_manifest(
-        args.motion_manifest, device=args.device
-    )
-
-    iters = 30 if args.mode == "smoke" else args.iterations
-    save_int = 15 if args.mode == "smoke" else 50
-    opts = CatAmpEnvOptions(
-        num_envs=args.num_envs,
-        seed=args.seed,
-        random_pd=False,
-        random_rfi=False,
-        rfi_amplitude_multiplier=0.0,
-        noise_level=0.0,
-        rsi_prob=0.5,
-    )
-    env = CatAmpEnv(
-        manifest, bank, options=opts, motion_bank=motion_bank, device=args.device
-    )
+    exclude_prefixes: tuple[str, ...] = ()
     if args.specialist == "roof":
         cat_weights = {"overhead": 0.40, "locomotion": 0.50, "low_obstacle": 0.10}
+        rsi_weights: tuple[tuple[str, float], ...] = (
+            ("overhead", 0.40),
+            ("locomotion", 0.50),
+            ("low_obstacle", 0.10),
+        )
+        style_w, task_w = 0.60, 0.40
     elif args.specialist == "hurdle_step":
+        exclude_prefixes = ("jumps",)
         cat_weights = {"low_obstacle": 0.60, "locomotion": 0.35, "dodge": 0.05}
+        rsi_weights = (("low_obstacle", 0.55), ("locomotion", 0.45))
+        style_w, task_w = 0.45, 0.55
     else:
         cat_weights = {
             "low_obstacle": 0.45,
@@ -310,6 +327,36 @@ def main() -> None:
             "overhead": 0.15,
             "dodge": 0.10,
         }
+        rsi_weights = (
+            ("locomotion", 0.45),
+            ("low_obstacle", 0.35),
+            ("overhead", 0.20),
+        )
+        style_w, task_w = 0.50, 0.50
+
+    motion_bank = AmpMotionBank.from_manifest(
+        args.motion_manifest,
+        device=args.device,
+        exclude_clip_prefixes=exclude_prefixes,
+    )
+
+    iters = 30 if args.mode == "smoke" else args.iterations
+    save_int = 15 if args.mode == "smoke" else 50
+    opts = CatAmpEnvOptions(
+        num_envs=args.num_envs,
+        seed=args.seed,
+        episode_length_s=18.0,
+        stand_hold_steps=150,
+        random_pd=False,
+        random_rfi=False,
+        rfi_amplitude_multiplier=0.0,
+        noise_level=0.0,
+        rsi_prob=0.5,
+        rsi_category_weights=rsi_weights,
+    )
+    env = CatAmpEnv(
+        manifest, bank, options=opts, motion_bank=motion_bank, device=args.device
+    )
     cfg = AmpPpoConfig(
         iterations=iters,
         rollout_steps=32,
@@ -318,8 +365,8 @@ def main() -> None:
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
-            style_reward_weight=0.65,
-            task_reward_weight=0.35,
+            style_reward_weight=style_w,
+            task_reward_weight=task_w,
             discriminator_lr=5e-5,
             disc_batch_size=1024,
             disc_updates_per_iter=1,

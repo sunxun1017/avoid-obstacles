@@ -174,6 +174,7 @@ class AmpMotionBank:
         device: str | torch.device = "cpu",
         allowed_categories: tuple[str, ...] | None = None,
         allowed_contact_types: tuple[str, ...] | None = None,
+        exclude_clip_prefixes: tuple[str, ...] = (),
     ) -> AmpMotionBank:
         """Load all matching clips from manifest.json into contiguous tensors."""
         path = Path(manifest_path)
@@ -205,6 +206,12 @@ class AmpMotionBank:
             if (
                 allowed_contact_types is not None
                 and meta.contact_type not in allowed_contact_types
+            ):
+                continue
+            if exclude_clip_prefixes and any(
+                meta.clip_id.lower().startswith(p.lower())
+                for p in exclude_clip_prefixes
+                if p
             ):
                 continue
             clip_file = Path(meta.path)

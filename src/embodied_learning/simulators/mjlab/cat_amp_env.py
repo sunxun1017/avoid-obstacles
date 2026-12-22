@@ -28,6 +28,10 @@ from embodied_learning.data.amp_features import (
 )
 from embodied_learning.data.amp_motion_bank import AmpMotionBank
 from embodied_learning.data.field_scenes import SceneManifest
+from embodied_learning.perception.voxel_heightmap import (
+    VoxelHeightmapBank,
+    rebuild_voxel_foot_guidance,
+)
 from embodied_learning.robots.g1 import (
     CAT_JOINT_NAMES,
     G1_ADDED_SITES,
@@ -43,10 +47,11 @@ from embodied_learning.tasks.cat_amp_reward import (
     AmpFieldRewardInputs,
     aggregate_amp_field_task_reward,
     compute_amp_field_task_terms,
+    compute_standing_quality,
 )
 from embodied_learning.tasks.field_assets import FieldBank
 
-AMP_ENV_OBS_DIM = 175
+AMP_ENV_OBS_DIM = 262
 AMP_ENV_ACTION_DIM = 29
 
 
@@ -56,7 +61,7 @@ class CatAmpEnvOptions:
 
     num_envs: int = 256
     seed: int = 42
-    episode_length_s: float = 16.0
+    episode_length_s: float = 18.0
     target_speed_m_s: float = 0.65
     goal_radius_m: float = 0.25
     fall_pelvis_z_m: float = 0.38
@@ -67,6 +72,13 @@ class CatAmpEnvOptions:
     noise_level: float = 0.0
     terminate_on_collision: bool = False
     rsi_prob: float = 0.0
+    stand_hold_steps: int = 150
+    arrival_ramp_start_m: float = 0.75
+    arrival_ramp_end_m: float = 0.15
+    park_enter_radius_m: float = 0.18
+    park_exit_radius_m: float = 0.28
+    foot_guidance_radius_m: float = 0.35
+    rsi_category_weights: tuple[tuple[str, float], ...] | None = None
 
 
 class _AmpFieldState:
@@ -81,15 +93,35 @@ class _AmpFieldState:
         device: torch.device,
         motion_bank: AmpMotionBank | None = None,
         rsi_prob: float = 0.0,
+        rsi_category_weights: tuple[tuple[str, float], ...] | None = None,
     ) -> None:
         self.manifest = manifest
         self.bank = bank
         self.allowed = allowed
         self.motion_bank = motion_bank
         self.rsi_prob = rsi_prob
+        self.rsi_category_weights = (
+            dict(rsi_category_weights) if rsi_category_weights is not None else None
+        )
+        self.is_step_scene_lut = torch.tensor(
+            [
+                "step" in s.id.lower() or "stair" in s.id.lower()
+                for s in manifest.scenes
+            ],
+            dtype=torch.bool,
+            device=device,
+        )
         self.scene_ids = torch.zeros(num_envs, dtype=torch.int64, device=device)
         self.goal_ids = torch.zeros(num_envs, dtype=torch.int64, device=device)
         self.goals = torch.zeros((num_envs, 3), dtype=torch.float32, device=device)
+        self.parked = torch.zeros(num_envs, dtype=torch.bool, device=device)
+        self.settled_steps = torch.zeros(num_envs, dtype=torch.int64, device=device)
+        self.prev_goal_dist = torch.zeros(
+            num_envs, dtype=torch.float32, device=device
+        )
+        self.reached_goal_once = torch.zeros(
+            num_envs, dtype=torch.bool, device=device
+        )
         self.generation = 0
 
 
@@ -121,19 +153,32 @@ def _reset_amp_scene(env: Any, env_ids: Tensor | None) -> None:
         state.goals[slots] = roots.new_tensor(scene.goals)[goal_ids]
 
     robot.write_root_state_to_sim(roots, env_ids=env_ids)
+    state.parked[env_ids] = False
+    state.settled_steps[env_ids] = 0
+    state.reached_goal_once[env_ids] = False
+    init_xy_local = roots[:, :2] - env.scene.env_origins[env_ids, :2]
+    state.prev_goal_dist[env_ids] = (
+        state.goals[env_ids, :2] - init_xy_local
+    ).norm(dim=-1)
+
     q_init = robot.data.default_joint_pos[env_ids].clone()
     dq_init = robot.data.default_joint_vel[env_ids].clone()
     if state.motion_bank is not None and state.rsi_prob > 0.0 and count > 0:
         rsi_mask = torch.rand(count, device=env.device) < state.rsi_prob
         n_rsi = int(rsi_mask.sum().item())
         if n_rsi > 0:
+            avail = set(state.motion_bank.available_categories)
+            raw_weights = state.rsi_category_weights or {
+                "locomotion": 0.45,
+                "low_obstacle": 0.35,
+                "overhead": 0.20,
+            }
+            filtered = {
+                k: v for k, v in raw_weights.items() if k in avail and v > 0.0
+            }
             ref = state.motion_bank.sample_reference_states(
                 n_rsi,
-                category_weights={
-                    "locomotion": 0.45,
-                    "low_obstacle": 0.35,
-                    "overhead": 0.20,
-                },
+                category_weights=filtered or None,
             )
             ctrl = getattr(env, "amp_controller", None)
             if ctrl is not None:
@@ -257,6 +302,21 @@ class CatAmpEnv:
                 obstacle_entities.append((ent_name, is_step_scene))
 
         sensors = []
+        for side in ("left", "right"):
+            sensors.append(
+                ContactSensorCfg(
+                    name=f"amp_{side}_ground",
+                    primary=ContactMatch(
+                        mode="geom",
+                        pattern=f"{side}_foot.*_collision",
+                        entity="robot",
+                    ),
+                    secondary=ContactMatch(mode="body", pattern="terrain"),
+                    fields=("found",),
+                    reduce="netforce",
+                    num_slots=1,
+                )
+            )
         obstacle_sensor_names: list[str] = []
         for ent_name, is_step_scene in obstacle_entities:
             sname = f"amp_contact_{ent_name}"
@@ -322,6 +382,7 @@ class CatAmpEnv:
             self.device,
             motion_bank=motion_bank,
             rsi_prob=self.options.rsi_prob,
+            rsi_category_weights=self.options.rsi_category_weights,
         )
 
         class _NativeAmpEnv(ManagerBasedRlEnv):
@@ -331,6 +392,29 @@ class CatAmpEnv:
 
         self.native = _NativeAmpEnv()
         self.state = state
+        self.heightmap_bank = VoxelHeightmapBank(
+            tuple(goals[0] for goals in bank.fields), device=self.device
+        )
+        foot_fields = tuple(
+            tuple(
+                replace(
+                    f,
+                    guidance=rebuild_voxel_foot_guidance(
+                        f, foot_radius_m=self.options.foot_guidance_radius_m
+                    ),
+                )
+                for f in goals
+            )
+            for goals in bank.fields
+        )
+        self.foot_bank = FieldBank(
+            fields=foot_fields,
+            identity=bank.identity,
+            scene_names=bank.scene_names,
+            source_profile=bank.source_profile,
+            cache_identity=bank.cache_identity,
+            source_interpolation=bank.source_interpolation,
+        )
         self.robot = self.native.scene["robot"]
         self.ctrl = self.native.amp_controller
         self.obstacle_sensor_names = tuple(obstacle_sensor_names)
@@ -372,7 +456,9 @@ class CatAmpEnv:
             key_body_pos_w=key_pos,
         )
 
-    def _query_field_and_obs(self) -> tuple[Tensor, dict[str, Tensor]]:
+    def _query_field_and_obs(
+        self, *, update_latch: bool = True
+    ) -> tuple[Tensor, dict[str, Tensor]]:
         data = self.robot.data
         idx = self.ctrl.indices
         origins = self.native.scene.env_origins
@@ -380,24 +466,75 @@ class CatAmpEnv:
         sample = self.state.bank.sample(
             site_pos_local, self.state.scene_ids, self.state.goal_ids, source=False
         )
+        foot_sample = self.foot_bank.sample(
+            site_pos_local[:, 3:5],
+            self.state.scene_ids,
+            self.state.goal_ids,
+            source=False,
+        )
+        guidance = sample.guidance.clone()
+        guidance[:, 3:5] = foot_sample.guidance
         root_quat = data.root_link_quat_w
         root_pos_local = data.root_link_pos_w - origins
 
+        fwd_b = torch.zeros((self.num_envs, 3), device=self.device)
+        fwd_b[:, 0] = 1.0
+        heading_raw = quat_rotate_wxyz(root_quat, fwd_b)[:, :2]
+        heading_xy = heading_raw / heading_raw.norm(
+            dim=-1, keepdim=True
+        ).clamp_min(1e-6)
+
+        ground_hm, ceil_hm = self.heightmap_bank.sample_local_maps(
+            root_pos_local[:, :2], heading_xy, self.state.scene_ids
+        )
+        foot_under_h, foot_ahead_h = (
+            self.heightmap_bank.sample_foot_obstacle_height(
+                site_pos_local[:, 3:5, :2], heading_xy, self.state.scene_ids
+            )
+        )
+
         q_exp = root_quat.unsqueeze(1).expand(-1, len(G1_BODY_SCHEMA), -1)
-        gf_b = quat_rotate_inverse_wxyz(q_exp, sample.guidance)
+        gf_b = quat_rotate_inverse_wxyz(q_exp, guidance)
         sdf_grad_b = quat_rotate_inverse_wxyz(q_exp, sample.sdf_gradient)
         sdf_clamped = sample.sdf.clamp(-0.5, 2.0)
 
         goal_vec_w = self.state.goals - root_pos_local
-        goal_dist = goal_vec_w[:, :2].norm(dim=-1, keepdim=True)
+        goal_dist_1d = goal_vec_w[:, :2].norm(dim=-1)
+        goal_dist = goal_dist_1d.unsqueeze(-1)
         goal_vec_b = quat_rotate_inverse_wxyz(
             root_quat, goal_vec_w / goal_dist.clamp_min(1e-3)
         )
-        # Keep natural walking speed straight through the goal circle so AMP
-        # style reward does not drop at ultra-low speeds before goal_radius.
-        target_speed = torch.full(
-            (self.num_envs, 1), self.options.target_speed_m_s, device=self.device
-        )
+
+        if self.options.stand_hold_steps > 0:
+            if update_latch:
+                self.state.parked = torch.where(
+                    goal_dist_1d <= self.options.park_enter_radius_m,
+                    torch.ones_like(self.state.parked),
+                    torch.where(
+                        goal_dist_1d >= self.options.park_exit_radius_m,
+                        torch.zeros_like(self.state.parked),
+                        self.state.parked,
+                    ),
+                )
+            denom = max(
+                self.options.arrival_ramp_start_m
+                - self.options.arrival_ramp_end_m,
+                1e-3,
+            )
+            ramp = (
+                (goal_dist_1d - self.options.arrival_ramp_end_m) / denom
+            ).clamp(0.0, 1.0)
+            target_speed_1d = torch.where(
+                self.state.parked,
+                torch.zeros_like(ramp),
+                self.options.target_speed_m_s * ramp,
+            )
+            stand_mode_1d = self.state.parked.to(dtype=torch.float32)
+        else:
+            target_speed_1d = torch.full(
+                (self.num_envs,), self.options.target_speed_m_s, device=self.device
+            )
+            stand_mode_1d = torch.zeros(self.num_envs, device=self.device)
 
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
@@ -412,19 +549,27 @@ class CatAmpEnv:
                 sdf_grad_b.reshape(self.num_envs, -1),
                 sdf_clamped,
                 goal_vec_b,
-                target_speed,
+                target_speed_1d.unsqueeze(-1),
                 goal_dist.clamp(0.0, 10.0),
+                stand_mode_1d.unsqueeze(-1),
+                ground_hm,
+                ceil_hm,
             ],
             dim=-1,
         )
         aux = {
             "sdf": sample.sdf,
-            "guidance": sample.guidance,
-            "goal_dist": goal_dist.squeeze(-1),
-            "target_speed": target_speed.squeeze(-1),
+            "sdf_gradient": sample.sdf_gradient,
+            "guidance": guidance,
+            "goal_dist": goal_dist_1d,
+            "target_speed": target_speed_1d,
+            "stand_mode": stand_mode_1d,
             "head_z": site_pos_local[:, 0, 2],
             "feet_z": site_pos_local[:, 3:5, 2],
             "pelvis_z": root_pos_local[:, 2],
+            "heading_xy": heading_xy,
+            "foot_under_h": foot_under_h,
+            "foot_ahead_h": foot_ahead_h,
         }
         return obs, aux
 
@@ -432,7 +577,7 @@ class CatAmpEnv:
         self.native.reset()
         self.step_count.zero_()
         self._last_amp_obs = self._compute_amp_obs()
-        obs, _ = self._query_field_and_obs()
+        obs, _ = self._query_field_and_obs(update_latch=False)
         return obs
 
     def step(self, actions: Tensor) -> tuple[Tensor, Tensor, Tensor, dict[str, Any]]:
@@ -442,7 +587,7 @@ class CatAmpEnv:
         self.step_count += 1
 
         amp_s_next = self._compute_amp_obs()
-        obs, aux = self._query_field_and_obs()
+        obs, aux = self._query_field_and_obs(update_latch=True)
 
         obstacle_collision = torch.zeros(
             self.num_envs, dtype=torch.bool, device=self.device
@@ -451,18 +596,31 @@ class CatAmpEnv:
             found = self.native.scene[sname].data.found
             obstacle_collision |= found.flatten(1).any(dim=1)
 
+        feet_contact = torch.stack(
+            [
+                self.native.scene[f"amp_{side}_ground"]
+                .data.found.flatten(1)
+                .any(dim=1)
+                for side in ("left", "right")
+            ],
+            dim=-1,
+        )
+
         data = self.robot.data
         idx = self.ctrl.indices
         q = data.joint_pos[:, idx]
         dq = data.joint_vel[:, idx]
         torques = self.ctrl.compute_torques(q, dq, rfi=torch.zeros_like(q))
+        feet_vel_w = data.site_vel_w[:, self.site_ids[3:5], :3]
+
+        if self.options.stand_hold_steps > 0:
+            move_weight = (aux["target_speed"] / 0.20).clamp(0.0, 1.0)
+        else:
+            move_weight = torch.ones(self.num_envs, device=self.device)
 
         sdf = aux["sdf"]
         # G1_BODY_SCHEMA indices:
         # 0=head, 1=pelvis, 2=torso, 3:5=feet, 5:7=hands, 7:9=knees, 9:11=shoulders
-        fwd_b = torch.zeros((self.num_envs, 3), device=self.device)
-        fwd_b[:, 0] = 1.0
-        root_heading_xy_w = quat_rotate_wxyz(data.root_link_quat_w, fwd_b)[:, :2]
         rew_inputs = AmpFieldRewardInputs(
             root_vel_w=data.root_link_lin_vel_w,
             root_field_dir_w=aux["guidance"][:, 1],
@@ -480,16 +638,73 @@ class CatAmpEnv:
             last_actions=self.ctrl.last_actions,
             last_last_actions=self.ctrl.last_last_actions,
             obstacle_collision=obstacle_collision,
-            root_heading_xy_w=root_heading_xy_w,
+            root_heading_xy_w=aux["heading_xy"],
             feet_z_w=aux["feet_z"],
+            root_ang_vel_b=data.root_link_ang_vel_b,
+            default_joint_pos=self.ctrl.default,
+            pelvis_z_w=aux["pelvis_z"],
+            goal_dist_m=aux["goal_dist"],
+            prev_goal_dist_m=self.state.prev_goal_dist,
+            move_weight=move_weight,
+            feet_vel_w=feet_vel_w,
+            feet_gf_w=aux["guidance"][:, 3:5],
+            feet_sdf_grad_w=aux["sdf_gradient"][:, 3:5],
+            feet_contact=feet_contact,
+            feet_ahead_obs_h=aux["foot_ahead_h"],
+            feet_under_obs_h=aux["foot_under_h"],
+            is_step_env=self.state.is_step_scene_lut[self.state.scene_ids],
         )
         terms = compute_amp_field_task_terms(rew_inputs)
         task_reward = aggregate_amp_field_task_reward(
             terms, AMP_FIELD_TASK_SCALES, dt=0.02
         )
+        stand_quality = compute_standing_quality(rew_inputs)
+        self.state.prev_goal_dist.copy_(aux["goal_dist"])
 
-        reached_goal = aux["goal_dist"] <= self.options.goal_radius_m
-        task_reward = task_reward + 2.0 * reached_goal.to(dtype=torch.float32)
+        v_xy_norm = data.root_link_lin_vel_w[:, :2].norm(dim=-1)
+        gyro_norm = data.root_link_ang_vel_b.norm(dim=-1)
+        in_goal = aux["goal_dist"] <= self.options.goal_radius_m
+        self.state.reached_goal_once |= in_goal
+        settled_now = (
+            in_goal
+            & (v_xy_norm < 0.15)
+            & (gyro_norm < 0.35)
+            & (aux["head_z"] >= 1.10)
+            & feet_contact.all(dim=-1)
+            & (~obstacle_collision)
+        )
+        strict_settled_now = (
+            in_goal
+            & (v_xy_norm < 0.12)
+            & (gyro_norm < 0.30)
+            & (aux["head_z"] >= 1.12)
+            & feet_contact.all(dim=-1)
+            & (~obstacle_collision)
+        )
+        self.state.settled_steps = torch.where(
+            settled_now,
+            self.state.settled_steps + 1,
+            torch.where(
+                aux["goal_dist"] > 0.30,
+                torch.zeros_like(self.state.settled_steps),
+                self.state.settled_steps,
+            ),
+        )
+        if self.options.stand_hold_steps > 0:
+            reached_goal = self.state.settled_steps >= self.options.stand_hold_steps
+        else:
+            reached_goal = in_goal
+
+        reached_goal_once_out = self.state.reached_goal_once.clone()
+        task_reward = task_reward + 3.0 * reached_goal.to(dtype=torch.float32)
+
+        no_col = (~obstacle_collision).to(dtype=torch.float32)
+        amp_style_scale = move_weight * no_col
+        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.30).to(
+            dtype=torch.float32
+        )
+        stand_style_sub = stand_gate * stand_quality * no_col
+
         fall = (aux["pelvis_z"] < self.options.fall_pelvis_z_m) | (
             data.projected_gravity_b[:, 2] > self.options.fall_gravity_z_max
         )
@@ -498,23 +713,31 @@ class CatAmpEnv:
         if self.options.terminate_on_collision:
             dones = dones | obstacle_collision
 
+        amp_valid = (~dones) & (~obstacle_collision) & (move_weight > 0.5)
+
         if dones.any():
             reset_ids = torch.nonzero(dones, as_tuple=True)[0]
             _reset_amp_scene(self.native, reset_ids)
             self.ctrl.reset(reset_ids)
             self.step_count[reset_ids] = 0
-            obs, _ = self._query_field_and_obs()
+            obs, _ = self._query_field_and_obs(update_latch=False)
 
         self._last_amp_obs = self._compute_amp_obs()
         infos = {
             "amp_s_t": amp_s_t,
             "amp_s_next": amp_s_next,
-            "amp_valid": ~dones,
+            "amp_valid": amp_valid,
+            "amp_style_scale": amp_style_scale,
+            "stand_style_sub": stand_style_sub,
             "reached_goal": reached_goal,
+            "reached_goal_once": reached_goal_once_out,
+            "settled_stand": reached_goal,
+            "strict_settled_now": strict_settled_now,
             "obstacle_collision": obstacle_collision,
             "fall": fall,
             "timeout": timeout,
             "head_z": aux["head_z"],
+            "feet_z": aux["feet_z"],
         }
         return obs, task_reward, dones, infos
 

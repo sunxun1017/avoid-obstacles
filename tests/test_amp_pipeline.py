@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from embodied_learning.algorithms.amp import (
@@ -25,6 +26,12 @@ from embodied_learning.data.amp_motion_bank import (
     AmpMotionBank,
     save_amp_clip_npz,
     write_amp_manifest,
+)
+from embodied_learning.perception.voxel_heightmap import (
+    CEIL_HEIGHTMAP_DIM,
+    GROUND_HEIGHTMAP_DIM,
+    VoxelHeightmapBank,
+    rebuild_voxel_foot_guidance,
 )
 from embodied_learning.robots.g1 import CAT_JOINT_NAMES
 from embodied_learning.simulators.mjlab.amp_control import WholeBodyJointController
@@ -301,7 +308,10 @@ def test_amp_ppo_train_and_resume_synthetic(tmp_path: Path) -> None:
                     "amp_s_t": amp_t,
                     "amp_s_next": amp_n,
                     "amp_valid": ~dones,
+                    "amp_style_scale": torch.full((self.num_envs,), 0.8),
+                    "stand_style_sub": torch.full((self.num_envs,), 0.1),
                     "reached_goal": torch.zeros(self.num_envs, dtype=torch.bool),
+                    "settled_stand": dones.clone(),
                     "obstacle_collision": torch.zeros(
                         self.num_envs, dtype=torch.bool
                     ),
@@ -355,3 +365,225 @@ def test_amp_ppo_train_and_resume_synthetic(tmp_path: Path) -> None:
     ckpt2 = train_amp_ppo(env, bank, cfg2, out2, resume=ckpt1, git_head="abc123")
     _, loaded2 = load_amp_policy(ckpt2, device="cpu")
     assert loaded2["completed_iterations"] == 5
+    assert "events/settled_stands" in loaded2["last_metrics"]
+    assert math.isfinite(loaded2["last_metrics"]["events/settled_stands"])
+
+
+def test_voxel_heightmap_and_foot_guidance() -> None:
+    from embodied_learning.data.field_scenes import (
+        FieldScene,
+        SceneBox,
+        voxelize_scene,
+    )
+    from embodied_learning.perception.voxel_field import build_voxel_field
+
+    def _make_field(scene_id: str, boxes: tuple[SceneBox, ...]):
+        scene = FieldScene(
+            id=scene_id,
+            origin=(-1.0, -0.6, 0.0),
+            shape=(41, 25, 35),
+            voxel_size=0.05,
+            boxes=boxes,
+            starts=((-0.8, 0.0, 0.8),),
+            goals=((0.8, 0.0, 0.8),),
+        )
+        occ = voxelize_scene(scene)
+        return build_voxel_field(
+            occ,
+            goal=scene.goals[0],
+            voxel_size=scene.voxel_size,
+            origin=scene.origin,
+        )
+
+    bar_field = _make_field(
+        "bar_12", (SceneBox((0.0, 0.0, 0.06), (0.08, 0.5, 0.06)),)
+    )
+    step_field = _make_field(
+        "step_12", (SceneBox((0.0, 0.0, 0.06), (0.4, 0.5, 0.06)),)
+    )
+    roof_field = _make_field(
+        "roof_118", (SceneBox((0.0, 0.0, 1.28), (0.4, 0.5, 0.10)),)
+    )
+
+    hbank = VoxelHeightmapBank((bar_field, step_field, roof_field), device="cpu")
+    root_xy = torch.tensor([[-0.4, 0.0], [-0.4, 0.0], [-0.4, 0.0]])
+    heading_xy = torch.tensor([[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
+    scene_ids = torch.tensor([0, 1, 2], dtype=torch.int64)
+
+    ground_hm, ceil_hm = hbank.sample_local_maps(root_xy, heading_xy, scene_ids)
+    assert ground_hm.shape == (3, GROUND_HEIGHTMAP_DIM)
+    assert ceil_hm.shape == (3, CEIL_HEIGHTMAP_DIM)
+    assert float(ground_hm[0].max().item()) == pytest.approx(0.125, abs=0.03)
+    assert float(ground_hm[1].max().item()) == pytest.approx(0.125, abs=0.03)
+    assert float(ceil_hm[0].min().item()) == pytest.approx(2.0, abs=1e-4)
+    assert float(ceil_hm[2].min().item()) == pytest.approx(1.175, abs=0.03)
+
+    # Yaw invariance: heading +Y sees bar placed along +Y at (0, 0.4).
+    y_bar = _make_field(
+        "bar_y", (SceneBox((0.0, 0.4, 0.06), (0.5, 0.08, 0.06)),)
+    )
+    hbank_y = VoxelHeightmapBank((y_bar,), device="cpu")
+    g_y, _ = hbank_y.sample_local_maps(
+        torch.tensor([[0.0, 0.0]]),
+        torch.tensor([[0.0, 1.0]]),
+        torch.tensor([0], dtype=torch.int64),
+    )
+    assert float(g_y.max().item()) == pytest.approx(0.125, abs=0.03)
+
+    feet_xy = torch.tensor([[[-0.2, 0.0], [-0.2, 0.1]]])
+    under_h, ahead_h = hbank.sample_foot_obstacle_height(
+        feet_xy,
+        torch.tensor([[1.0, 0.0]]),
+        torch.tensor([0], dtype=torch.int64),
+    )
+    assert under_h.shape == (1, 2) and ahead_h.shape == (1, 2)
+    assert float(under_h.max().item()) < 0.05
+    assert float(ahead_h.max().item()) == pytest.approx(0.125, abs=0.03)
+
+    rebuilt = rebuild_voxel_foot_guidance(bar_field, foot_radius_m=0.35)
+    assert rebuilt.shape == bar_field.guidance.shape
+    assert torch.isfinite(rebuilt).all()
+    # In front of bar at x=-0.20 (idx 16), y=0.0 (idx 12), z=0.05 (idx 1).
+    vec = rebuilt[16, 12, 1]
+    assert float(vec[2].item()) > 0.10
+    assert torch.allclose(
+        rebuilt.norm(dim=-1), bar_field.guidance.norm(dim=-1), atol=1e-4
+    )
+
+
+def test_amp_motion_bank_exclude_prefixes(tmp_path: Path) -> None:
+    clips_meta: list[AmpClipMetadata] = []
+    for clip_id, cat in (
+        ("jumps_01", "low_obstacle"),
+        ("obstacles_01", "low_obstacle"),
+        ("walk_01", "locomotion"),
+    ):
+        amp_obs = np.zeros((10, AMP_FRAME_DIM), dtype=np.float32)
+        zeros_q = np.zeros((10, AMP_JOINT_DIM), dtype=np.float32)
+        root_pos = np.zeros((10, 3), dtype=np.float32)
+        root_pos[:, 2] = 0.75
+        root_quat = np.zeros((10, 4), dtype=np.float32)
+        root_quat[:, 0] = 1.0
+        rel = Path("clips") / f"{clip_id}.npz"
+        save_amp_clip_npz(
+            tmp_path / rel,
+            amp_obs=amp_obs,
+            joint_pos=zeros_q,
+            joint_vel=zeros_q,
+            root_pos_w=root_pos,
+            root_quat_wxyz=root_quat,
+            root_lin_vel_w=np.zeros((10, 3), dtype=np.float32),
+            root_ang_vel_w=np.zeros((10, 3), dtype=np.float32),
+            fps=50.0,
+        )
+        clips_meta.append(
+            AmpClipMetadata(
+                clip_id=clip_id,
+                path=rel.as_posix(),
+                category=cat,
+                contact_type="bipedal",
+                num_frames=10,
+                fps=50.0,
+                source="synthetic_test",
+            )
+        )
+    manifest = tmp_path / "manifest.json"
+    write_amp_manifest(manifest, clips_meta)
+    bank = AmpMotionBank.from_manifest(
+        manifest, device="cpu", exclude_clip_prefixes=("jumps",)
+    )
+    ids = [c.clip_id for c in bank.clips]
+    assert ids == ["obstacles_01", "walk_01"]
+
+
+def test_amp_v2_step_safe_and_standing_rewards() -> None:
+    lower = torch.full((29,), -2.0)
+    upper = torch.full((29,), 2.0)
+    default_q = torch.zeros(29)
+
+    # Batch of 4:
+    # 0: standing on top of step (is_step_env=True, grad_z=1.0, sdf=0.01)
+    # 1: foot hitting bar side (is_step_env=False, grad_z=0.0, sdf=0.01)
+    # 2: standing still at start (goal_dist=4.4, move_weight=1.0)
+    # 3: standing upright inside goal (goal_dist=0.10, move_weight=0.0)
+    inputs = AmpFieldRewardInputs(
+        root_vel_w=torch.tensor(
+            [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        ),
+        root_field_dir_w=torch.tensor(
+            [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+        ),
+        target_speed_m_s=torch.tensor([0.6, 0.6, 0.6, 0.0]),
+        head_sdf_m=torch.tensor([1.0, 1.0, 1.0, 1.0]),
+        feet_sdf_m=torch.tensor(
+            [[0.01, 0.01], [0.01, 0.15], [0.5, 0.5], [0.5, 0.5]]
+        ),
+        hands_sdf_m=torch.full((4, 2), 0.5),
+        knees_sdf_m=torch.full((4, 2), 0.5),
+        shoulders_sdf_m=torch.full((4, 2), 0.5),
+        joint_pos=torch.zeros(4, 29),
+        soft_lower=lower,
+        soft_upper=upper,
+        torques=torch.zeros(4, 29),
+        actions=torch.zeros(4, 29),
+        last_actions=torch.zeros(4, 29),
+        last_last_actions=torch.zeros(4, 29),
+        obstacle_collision=torch.zeros(4, dtype=torch.bool),
+        root_heading_xy_w=torch.tensor(
+            [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]]
+        ),
+        feet_z_w=torch.tensor(
+            [[0.12, 0.12], [0.16, 0.02], [0.02, 0.02], [0.02, 0.02]]
+        ),
+        root_ang_vel_b=torch.zeros(4, 3),
+        default_joint_pos=default_q,
+        pelvis_z_w=torch.tensor([0.89, 0.77, 0.77, 0.77]),
+        goal_dist_m=torch.tensor([2.0, 2.0, 4.4, 0.10]),
+        prev_goal_dist_m=torch.tensor([2.012, 2.0, 4.4, 0.10]),
+        move_weight=torch.tensor([1.0, 1.0, 1.0, 0.0]),
+        feet_vel_w=torch.tensor(
+            [
+                [[0.4, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [[0.3, 0.0, 0.5], [0.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            ]
+        ),
+        feet_gf_w=torch.tensor(
+            [
+                [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
+                [[0.3, 0.0, 0.5], [0.3, 0.0, 0.5]],
+                [[0.3, 0.0, 0.5], [0.3, 0.0, 0.5]],
+                [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
+            ]
+        ),
+        feet_sdf_grad_w=torch.tensor(
+            [
+                [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+                [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+                [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            ]
+        ),
+        feet_contact=torch.tensor(
+            [[True, True], [False, True], [True, True], [True, True]]
+        ),
+        feet_ahead_obs_h=torch.tensor(
+            [[0.0, 0.0], [0.12, 0.12], [0.12, 0.12], [0.0, 0.0]]
+        ),
+        feet_under_obs_h=torch.tensor(
+            [[0.12, 0.12], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+        ),
+        is_step_env=torch.tensor([True, False, False, False]),
+    )
+    terms = compute_amp_field_task_terms(inputs)
+    assert float(terms["near_intrusion"][0].item()) == 0.0
+    assert float(terms["near_intrusion"][1].item()) > 0.5
+    assert float(terms["standing_stability"][2].item()) == 0.0
+    assert float(terms["field_forward_vel"][2].item()) == 0.0
+    assert float(terms["feet_gf_align"][2].item()) == 0.0
+    assert float(terms["swing_foot_clearance"][2].item()) == 0.0
+    assert float(terms["standing_stability"][3].item()) > 0.75
+    assert float(terms["open_upright_waist"][3].item()) > 0.9
+    assert float(terms["feet_gf_align"][1].item()) > 0.5
+    assert float(terms["swing_foot_clearance"][1].item()) > 0.5
