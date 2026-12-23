@@ -334,12 +334,12 @@ def main() -> None:
             ("locomotion", 0.50),
             ("low_obstacle", 0.10),
         )
-        style_w, task_w = 0.70, 0.30
+        style_w, task_w = 0.75, 0.25
     elif args.specialist == "hurdle_step":
         exclude_prefixes = ("jumps",)
         cat_weights = {"low_obstacle": 0.60, "locomotion": 0.35, "dodge": 0.05}
         rsi_weights = (("low_obstacle", 0.55), ("locomotion", 0.45))
-        style_w, task_w = 0.70, 0.30
+        style_w, task_w = 0.75, 0.25
     else:
         cat_weights = {
             "low_obstacle": 0.45,
@@ -352,7 +352,7 @@ def main() -> None:
             ("low_obstacle", 0.35),
             ("overhead", 0.20),
         )
-        style_w, task_w = 0.70, 0.30
+        style_w, task_w = 0.75, 0.25
 
     motion_bank = AmpMotionBank.from_manifest(
         args.motion_manifest,
