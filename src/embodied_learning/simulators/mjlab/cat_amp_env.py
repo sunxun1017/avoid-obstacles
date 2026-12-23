@@ -73,10 +73,10 @@ class CatAmpEnvOptions:
     terminate_on_collision: bool = False
     rsi_prob: float = 0.0
     stand_hold_steps: int = 150
-    arrival_ramp_start_m: float = 0.45
-    arrival_ramp_end_m: float = 0.08
-    park_enter_radius_m: float = 0.16
-    park_exit_radius_m: float = 0.24
+    arrival_ramp_start_m: float = 0.60
+    arrival_ramp_end_m: float = 0.15
+    park_enter_radius_m: float = 0.22
+    park_exit_radius_m: float = 0.30
     foot_guidance_radius_m: float = 0.35
     rsi_category_weights: tuple[tuple[str, float], ...] | None = None
 
@@ -428,6 +428,17 @@ class CatAmpEnv:
             dtype=torch.long,
             device=self.device,
         )
+        self.foot_body_ids = torch.tensor(
+            [
+                self.robot.body_names.index("left_ankle_roll_link"),
+                self.robot.body_names.index("right_ankle_roll_link"),
+            ],
+            dtype=torch.long,
+            device=self.device,
+        )
+        self._prev_joint_vel = torch.zeros(
+            (self.num_envs, 29), dtype=torch.float32, device=self.device
+        )
         self.step_count = torch.zeros(
             self.num_envs, dtype=torch.int64, device=self.device
         )
@@ -529,12 +540,14 @@ class CatAmpEnv:
                 torch.zeros_like(ramp),
                 self.options.target_speed_m_s * ramp,
             )
-            stand_mode_1d = self.state.parked.to(dtype=torch.float32)
+            move_weight_1d = (target_speed_1d / 0.20).clamp(0.0, 1.0)
+            arrival_blend_1d = 1.0 - move_weight_1d
         else:
             target_speed_1d = torch.full(
                 (self.num_envs,), self.options.target_speed_m_s, device=self.device
             )
-            stand_mode_1d = torch.zeros(self.num_envs, device=self.device)
+            move_weight_1d = torch.ones(self.num_envs, device=self.device)
+            arrival_blend_1d = torch.zeros(self.num_envs, device=self.device)
 
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
@@ -551,7 +564,7 @@ class CatAmpEnv:
                 goal_vec_b,
                 target_speed_1d.unsqueeze(-1),
                 goal_dist.clamp(0.0, 10.0),
-                stand_mode_1d.unsqueeze(-1),
+                arrival_blend_1d.unsqueeze(-1),
                 ground_hm,
                 ceil_hm,
             ],
@@ -563,7 +576,8 @@ class CatAmpEnv:
             "guidance": guidance,
             "goal_dist": goal_dist_1d,
             "target_speed": target_speed_1d,
-            "stand_mode": stand_mode_1d,
+            "move_weight": move_weight_1d,
+            "stand_mode": arrival_blend_1d,
             "head_z": site_pos_local[:, 0, 2],
             "feet_z": site_pos_local[:, 3:5, 2],
             "pelvis_z": root_pos_local[:, 2],
@@ -576,6 +590,7 @@ class CatAmpEnv:
     def reset(self) -> Tensor:
         self.native.reset()
         self.step_count.zero_()
+        self._prev_joint_vel.zero_()
         self._last_amp_obs = self._compute_amp_obs()
         obs, _ = self._query_field_and_obs(update_latch=False)
         return obs
@@ -613,10 +628,8 @@ class CatAmpEnv:
         torques = self.ctrl.compute_torques(q, dq, rfi=torch.zeros_like(q))
         feet_vel_w = data.site_vel_w[:, self.site_ids[3:5], :3]
 
-        if self.options.stand_hold_steps > 0:
-            move_weight = (aux["target_speed"] / 0.20).clamp(0.0, 1.0)
-        else:
-            move_weight = torch.ones(self.num_envs, device=self.device)
+        move_weight = aux["move_weight"]
+        feet_quat_w = data.body_link_quat_w[:, self.foot_body_ids]
 
         sdf = aux["sdf"]
         # G1_BODY_SCHEMA indices:
@@ -653,12 +666,17 @@ class CatAmpEnv:
             feet_ahead_obs_h=aux["foot_ahead_h"],
             feet_under_obs_h=aux["foot_under_h"],
             is_step_env=self.state.is_step_scene_lut[self.state.scene_ids],
+            joint_vel=dq,
+            prev_joint_vel=self._prev_joint_vel,
+            proj_grav_b=data.projected_gravity_b,
+            feet_quat_w=feet_quat_w,
         )
         terms = compute_amp_field_task_terms(rew_inputs)
         task_reward = aggregate_amp_field_task_reward(
             terms, AMP_FIELD_TASK_SCALES, dt=0.02
         )
         stand_quality = compute_standing_quality(rew_inputs)
+        self._prev_joint_vel.copy_(dq)
         self.state.prev_goal_dist.copy_(aux["goal_dist"])
 
         v_xy_norm = data.root_link_lin_vel_w[:, :2].norm(dim=-1)
@@ -707,7 +725,7 @@ class CatAmpEnv:
 
         no_col = (~obstacle_collision).to(dtype=torch.float32)
         amp_style_scale = move_weight * no_col
-        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.22).to(
+        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.26).to(
             dtype=torch.float32
         )
         stand_style_sub = stand_gate * stand_quality * no_col
@@ -732,6 +750,7 @@ class CatAmpEnv:
             reset_ids = torch.nonzero(dones, as_tuple=True)[0]
             _reset_amp_scene(self.native, reset_ids)
             self.ctrl.reset(reset_ids)
+            self._prev_joint_vel[reset_ids] = 0.0
             self.step_count[reset_ids] = 0
             obs, _ = self._query_field_and_obs(update_latch=False)
 

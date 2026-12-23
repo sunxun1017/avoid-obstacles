@@ -30,6 +30,7 @@ class AmpConfig:
     disc_batch_size: int = 512
     disc_updates_per_iter: int = 2
     disc_hidden_dims: tuple[int, ...] = (1024, 512)
+    input_noise_std: float = 0.0
     category_weights: dict[str, float] | None = None
 
     def __post_init__(self) -> None:
@@ -53,6 +54,8 @@ class AmpConfig:
             raise ValueError("Buffer and batch sizes must be >= 1.")
         if not self.disc_hidden_dims or any(d < 1 for d in self.disc_hidden_dims):
             raise ValueError("disc_hidden_dims must contain positive integers.")
+        if not math.isfinite(self.input_noise_std) or self.input_noise_std < 0.0:
+            raise ValueError("input_noise_std must be finite and nonnegative.")
 
 
 class RunningFeatureNormalizer(nn.Module):
@@ -198,9 +201,15 @@ class AmpDiscriminator(nn.Module):
     ) -> tuple[Tensor, dict[str, float]]:
         """Compute LS-GAN AMP loss + expert gradient penalty + logit reg."""
         policy_in = self._encode(policy_s_t, policy_s_next)
-        expert_in = (
-            self._encode(expert_s_t, expert_s_next).detach().requires_grad_(True)
-        )
+        expert_in = self._encode(expert_s_t, expert_s_next).detach()
+        if self.config.input_noise_std > 0.0:
+            policy_in = (
+                policy_in + torch.randn_like(policy_in) * self.config.input_noise_std
+            )
+            expert_in = (
+                expert_in + torch.randn_like(expert_in) * self.config.input_noise_std
+            )
+        expert_in = expert_in.requires_grad_(True)
 
         policy_logits = self.head(self.trunk(policy_in))
         expert_logits = self.head(self.trunk(expert_in))

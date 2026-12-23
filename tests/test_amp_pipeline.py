@@ -179,6 +179,7 @@ def test_amp_discriminator_loss_and_checkpoint_roundtrip() -> None:
         frame_dim=AMP_FRAME_DIM,
         disc_hidden_dims=(64, 32),
         grad_penalty_weight=10.0,
+        input_noise_std=0.025,
     )
     disc = AmpDiscriminator(cfg)
     buf = AmpReplayBuffer(capacity=64, frame_dim=AMP_FRAME_DIM, device="cpu")
@@ -496,18 +497,23 @@ def test_amp_motion_bank_exclude_prefixes(tmp_path: Path) -> None:
     assert ids == ["obstacles_01", "walk_01"]
 
 
-def test_amp_v2_step_safe_and_standing_rewards() -> None:
+def test_amp_v3_gait_hygiene_and_standing_rewards() -> None:
     lower = torch.full((29,), -2.0)
     upper = torch.full((29,), 2.0)
     default_q = torch.zeros(29)
 
+    # +20 deg pitch (toes down) wxyz quaternion
+    half_20 = math.radians(20.0) / 2.0
+    q_tiptoe = [math.cos(half_20), 0.0, math.sin(half_20), 0.0]
+    q_flat = [1.0, 0.0, 0.0, 0.0]
+
     # Batch of 6:
-    # 0: standing on top of step, walking (is_step_env=True, grad_z=1.0)
-    # 1: foot hitting bar side (is_step_env=False, grad_z=0.0, sdf=0.01)
+    # 0: standing on top of step, flat feet, smooth dq (is_step_env=True)
+    # 1: foot hitting bar side + tiptoe stance + backward lean + flying kick
     # 2: standing still at start (goal_dist=4.4, move_weight=1.0)
     # 3: standing upright inside goal (goal_dist=0.10, move_weight=0.0)
-    # 4: collapsed squat inside goal (pelvis_z=0.42, goal_dist=0.10)
-    # 5: trailing foot lifting over bar while lead foot is planted
+    # 4: ducking forward under low roof (head_sdf=0.15)
+    # 5: foot directly over 12cm bar at 0.21m + twitching joint_accel
     inputs = AmpFieldRewardInputs(
         root_vel_w=torch.tensor(
             [
@@ -515,13 +521,13 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
                 [0.6, 0.0, 0.0],
                 [0.0, 0.0, 0.0],
                 [0.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
                 [0.5, 0.0, 0.0],
             ]
         ),
         root_field_dir_w=torch.tensor([[1.0, 0.0, 0.0]] * 6),
-        target_speed_m_s=torch.tensor([0.6, 0.6, 0.6, 0.0, 0.0, 0.6]),
-        head_sdf_m=torch.full((6,), 1.0),
+        target_speed_m_s=torch.tensor([0.6, 0.6, 0.6, 0.0, 0.6, 0.6]),
+        head_sdf_m=torch.tensor([1.0, 1.0, 1.0, 1.0, 0.15, 1.0]),
         feet_sdf_m=torch.tensor(
             [
                 [0.01, 0.01],
@@ -547,39 +553,18 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
         feet_z_w=torch.tensor(
             [
                 [0.12, 0.12],
-                [0.16, 0.02],
+                [0.02, 0.55],
                 [0.02, 0.02],
                 [0.02, 0.02],
                 [0.02, 0.02],
-                [0.02, 0.18],
+                [0.02, 0.21],
             ]
         ),
         root_ang_vel_b=torch.zeros(6, 3),
         default_joint_pos=default_q,
-        pelvis_z_w=torch.tensor([0.89, 0.77, 0.77, 0.77, 0.42, 0.77]),
-        goal_dist_m=torch.tensor([2.0, 2.0, 4.4, 0.10, 0.10, 2.0]),
-        prev_goal_dist_m=torch.tensor([2.012, 2.0, 4.4, 0.10, 0.10, 2.01]),
-        move_weight=torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0, 1.0]),
-        feet_vel_w=torch.tensor(
-            [
-                [[0.4, 0.0, 0.0], [0.0, 0.0, 0.0]],
-                [[0.3, 0.0, 0.5], [0.0, 0.0, 0.0]],
-                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-                [[0.0, 0.0, 0.0], [0.3, 0.0, 0.3]],
-            ]
-        ),
-        feet_gf_w=torch.tensor(
-            [
-                [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
-                [[0.3, 0.0, 0.5], [0.3, 0.0, 0.5]],
-                [[0.3, 0.0, 0.5], [0.3, 0.0, 0.5]],
-                [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
-                [[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]],
-                [[0.6, 0.0, 0.0], [0.3, 0.0, 0.5]],
-            ]
-        ),
+        pelvis_z_w=torch.tensor([0.89, 0.77, 0.77, 0.77, 0.65, 0.77]),
+        goal_dist_m=torch.tensor([2.0, 2.0, 4.4, 0.10, 2.0, 2.0]),
+        move_weight=torch.tensor([1.0, 1.0, 1.0, 0.0, 1.0, 1.0]),
         feet_sdf_grad_w=torch.tensor(
             [
                 [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
@@ -593,7 +578,7 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
         feet_contact=torch.tensor(
             [
                 [True, True],
-                [False, True],
+                [True, False],
                 [True, True],
                 [True, True],
                 [True, True],
@@ -617,32 +602,73 @@ def test_amp_v2_step_safe_and_standing_rewards() -> None:
                 [0.0, 0.0],
                 [0.0, 0.0],
                 [0.0, 0.0],
-                [0.0, 0.0],
+                [0.0, 0.12],
             ]
         ),
         is_step_env=torch.tensor([True, False, False, False, False, False]),
+        joint_vel=torch.tensor(
+            [
+                [1.0] * 29,
+                [1.0] * 29,
+                [0.0] * 29,
+                [0.0] * 29,
+                [1.0] * 29,
+                [8.0] * 29,
+            ]
+        ),
+        prev_joint_vel=torch.tensor(
+            [
+                [1.0] * 29,
+                [1.0] * 29,
+                [0.0] * 29,
+                [0.0] * 29,
+                [1.0] * 29,
+                [-4.0] * 29,
+            ]
+        ),
+        proj_grav_b=torch.tensor(
+            [
+                [0.0, 0.0, -1.0],
+                [-0.2, 0.0, -0.98],
+                [0.0, 0.0, -1.0],
+                [0.0, 0.0, -1.0],
+                [0.4, 0.0, -0.91],
+                [0.0, 0.0, -1.0],
+            ]
+        ),
+        feet_quat_w=torch.tensor(
+            [
+                [q_flat, q_flat],
+                [q_tiptoe, q_flat],
+                [q_flat, q_flat],
+                [q_flat, q_flat],
+                [q_flat, q_flat],
+                [q_flat, q_flat],
+            ]
+        ),
     )
     terms = compute_amp_field_task_terms(inputs)
     rew = aggregate_amp_field_task_reward(terms, dt=0.02)
     assert float(terms["near_intrusion"][0].item()) == 0.0
     assert float(terms["near_intrusion"][1].item()) > 0.5
+    assert float(terms["foot_flat"][0].item()) == 0.0
+    assert float(terms["foot_flat"][1].item()) > 0.05
+    assert float(terms["pelvis_tilt"][1].item()) > 0.02
+    assert float(terms["pelvis_tilt"][4].item()) == 0.0
+    assert float(terms["excess_kick"][1].item()) > 0.05
+    assert float(terms["excess_kick"][5].item()) == 0.0
+    assert float(terms["bar_step_margin"][5].item()) > 0.9
+    assert float(terms["bar_step_margin"][2].item()) == 0.0
+    assert float(terms["joint_accel"][0].item()) == 0.0
+    assert float(terms["joint_vel_excess"][0].item()) == 0.0
+    assert float(terms["joint_accel"][5].item()) > 100.0
+    assert float(terms["joint_vel_excess"][5].item()) > 10.0
     assert float(terms["standing_stability"][2].item()) == 0.0
     assert float(terms["goal_proximity"][2].item()) == 0.0
-    assert float(terms["field_forward_vel"][2].item()) == 0.0
-    assert float(terms["feet_gf_align"][2].item()) == 0.0
-    assert float(terms["swing_foot_clearance"][2].item()) == 0.0
-    assert float(terms["goal_proximity"][3].item()) > 0.6
+    assert float(terms["field_vel_track"][2].item()) == 0.0
+    assert float(rew[2].item()) == pytest.approx(0.0, abs=1e-5)
     assert float(terms["standing_stability"][3].item()) > 0.75
-    assert float(terms["open_upright_waist"][3].item()) > 0.9
-    # Peak standing inside goal beats normal walking reward.
     assert float(rew[3].item()) > float(rew[0].item())
-    # Collapsed pelvis gets 0 goal_proximity and suppressed upright waist.
-    assert float(terms["goal_proximity"][4].item()) == 0.0
-    assert float(terms["open_upright_waist"][4].item()) < 0.05
-    # Both lead and trailing swing feet receive lift rewards.
-    assert float(terms["feet_gf_align"][1].item()) > 0.5
-    assert float(terms["swing_foot_clearance"][1].item()) > 0.5
-    assert float(terms["swing_foot_clearance"][5].item()) > 0.7
 
 
 def test_amp_ppo_init_from_resets_critic(tmp_path: Path) -> None:

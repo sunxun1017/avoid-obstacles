@@ -203,11 +203,21 @@ def evaluate_policy(
             fell = torch.zeros_like(done_ever)
             min_head_z = torch.full((num_episodes_per_scene,), 9.9, device=device)
             max_foot_z = torch.zeros(num_episodes_per_scene, device=device)
+            foot_pitch_samples: list[torch.Tensor] = []
 
             for _ in range(env.max_steps):
                 act = ac.act_deterministic(obs)
                 obs, _, dones, infos = env.step(act)
                 active = ~done_ever
+                if active.any():
+                    fq = env.robot.data.body_link_quat_w[
+                        active
+                    ][:, env.foot_body_ids]
+                    fw, fx, fy, fz = fq.unbind(-1)
+                    sinp = (2.0 * (fw * fy - fz * fx)).clamp(-1.0, 1.0)
+                    foot_pitch_samples.append(
+                        torch.rad2deg(torch.asin(sinp).abs()).reshape(-1)
+                    )
                 x_now = (
                     env.robot.data.root_link_pos_w[:, 0]
                     - env.native.scene.env_origins[:, 0]
@@ -237,6 +247,11 @@ def evaluate_policy(
                     break
 
             safe_success = settled_stand_2s & (~collided) & (~fell)
+            foot_pitch_med = (
+                float(torch.cat(foot_pitch_samples).median().item())
+                if foot_pitch_samples
+                else 0.0
+            )
             results[scene.id] = {
                 "n": num_episodes_per_scene,
                 "safe_success": int(safe_success.sum().item()),
@@ -247,6 +262,7 @@ def evaluate_policy(
                 "forward_dx_median": float((max_x - x0).median().item()),
                 "min_head_z_median": float(min_head_z.median().item()),
                 "max_foot_z_median": float(max_foot_z.median().item()),
+                "foot_pitch_abs_median": foot_pitch_med,
             }
         finally:
             env.close()
@@ -318,12 +334,12 @@ def main() -> None:
             ("locomotion", 0.50),
             ("low_obstacle", 0.10),
         )
-        style_w, task_w = 0.60, 0.40
+        style_w, task_w = 0.70, 0.30
     elif args.specialist == "hurdle_step":
         exclude_prefixes = ("jumps",)
         cat_weights = {"low_obstacle": 0.60, "locomotion": 0.35, "dodge": 0.05}
         rsi_weights = (("low_obstacle", 0.55), ("locomotion", 0.45))
-        style_w, task_w = 0.45, 0.55
+        style_w, task_w = 0.70, 0.30
     else:
         cat_weights = {
             "low_obstacle": 0.45,
@@ -336,7 +352,7 @@ def main() -> None:
             ("low_obstacle", 0.35),
             ("overhead", 0.20),
         )
-        style_w, task_w = 0.50, 0.50
+        style_w, task_w = 0.70, 0.30
 
     motion_bank = AmpMotionBank.from_manifest(
         args.motion_manifest,
@@ -375,7 +391,10 @@ def main() -> None:
         amp=AmpConfig(
             style_reward_weight=style_w,
             task_reward_weight=task_w,
-            discriminator_lr=5e-5,
+            discriminator_lr=2e-5,
+            grad_penalty_weight=15.0,
+            disc_hidden_dims=(512, 256),
+            input_noise_std=0.025,
             disc_batch_size=1024,
             disc_updates_per_iter=1,
             category_weights=cat_weights,
