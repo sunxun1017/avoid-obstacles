@@ -66,18 +66,18 @@ def _scene_record(scene_id: str, boxes: list[dict]) -> dict:
 def _roof_scene(scene_id: str, bottom_z: float) -> dict:
     return _scene_record(
         scene_id,
-        [_box(0.0, 0.0, bottom_z, 1.30, 2.20, 0.20)],
+        [_box(0.0, 0.0, bottom_z, 1.30, 3.20, 0.20)],
     )
 
 
 def _hurdle_scene(scene_id: str, heights: tuple[float, ...]) -> dict:
     xs = [-0.8, 0.0, 0.8] if len(heights) == 3 else [0.0]
-    boxes = [_box(xs[i], 0.0, 0.0, 0.16, 1.80, h) for i, h in enumerate(heights)]
+    boxes = [_box(xs[i], 0.0, 0.0, 0.16, 3.20, h) for i, h in enumerate(heights)]
     return _scene_record(scene_id, boxes)
 
 
 def _step_scene(scene_id: str, height: float) -> dict:
-    return _scene_record(scene_id, [_box(0.0, 0.0, 0.0, 1.00, 2.00, height)])
+    return _scene_record(scene_id, [_box(0.0, 0.0, 0.0, 1.00, 3.20, height)])
 
 
 def build_phase2_manifest(
@@ -203,6 +203,10 @@ def evaluate_policy(
             fell = torch.zeros_like(done_ever)
             min_head_z = torch.full((num_episodes_per_scene,), 9.9, device=device)
             max_foot_z = torch.zeros(num_episodes_per_scene, device=device)
+            max_abs_y = torch.zeros(num_episodes_per_scene, device=device)
+            y_at_obs = torch.full(
+                (num_episodes_per_scene,), float("nan"), device=device
+            )
             foot_pitch_samples: list[torch.Tensor] = []
 
             for _ in range(env.max_steps):
@@ -218,11 +222,18 @@ def evaluate_policy(
                     foot_pitch_samples.append(
                         torch.rad2deg(torch.asin(sinp).abs()).reshape(-1)
                     )
-                x_now = (
-                    env.robot.data.root_link_pos_w[:, 0]
-                    - env.native.scene.env_origins[:, 0]
+                xy_now = (
+                    env.robot.data.root_link_pos_w[:, :2]
+                    - env.native.scene.env_origins[:, :2]
                 )
+                x_now = xy_now[:, 0]
+                y_now = xy_now[:, 1]
                 max_x = torch.where(active, torch.maximum(max_x, x_now), max_x)
+                max_abs_y = torch.where(
+                    active, torch.maximum(max_abs_y, y_now.abs()), max_abs_y
+                )
+                crossing = active & (x_now.abs() < 0.15) & torch.isnan(y_at_obs)
+                y_at_obs = torch.where(crossing, y_now.abs(), y_at_obs)
                 collided |= active & infos["obstacle_collision"]
                 fell |= active & infos["fall"]
                 reached_once |= active & infos["reached_goal_once"]
@@ -252,6 +263,12 @@ def evaluate_policy(
                 if foot_pitch_samples
                 else 0.0
             )
+            valid_y_obs = y_at_obs[~torch.isnan(y_at_obs)]
+            y_at_obs_med = (
+                float(valid_y_obs.median().item())
+                if valid_y_obs.numel() > 0
+                else None
+            )
             results[scene.id] = {
                 "n": num_episodes_per_scene,
                 "safe_success": int(safe_success.sum().item()),
@@ -260,6 +277,8 @@ def evaluate_policy(
                 "collision": int(collided.sum().item()),
                 "fall": int(fell.sum().item()),
                 "forward_dx_median": float((max_x - x0).median().item()),
+                "max_abs_y_median": float(max_abs_y.median().item()),
+                "y_at_obstacle": y_at_obs_med,
                 "min_head_z_median": float(min_head_z.median().item()),
                 "max_foot_z_median": float(max_foot_z.median().item()),
                 "foot_pitch_abs_median": foot_pitch_med,
@@ -328,18 +347,17 @@ def main() -> None:
     bank = load_field_cache(cache_manifest.path, manifest, device=args.device)
     exclude_prefixes: tuple[str, ...] = ()
     if args.specialist == "roof":
-        cat_weights = {"overhead": 0.40, "locomotion": 0.50, "low_obstacle": 0.10}
+        cat_weights = {"locomotion": 0.65, "overhead": 0.35}
         rsi_weights: tuple[tuple[str, float], ...] = (
-            ("overhead", 0.40),
-            ("locomotion", 0.50),
-            ("low_obstacle", 0.10),
+            ("locomotion", 0.65),
+            ("overhead", 0.35),
         )
-        style_w, task_w = 0.75, 0.25
+        style_w, task_w = 0.65, 0.35
     elif args.specialist == "hurdle_step":
         exclude_prefixes = ("jumps",)
-        cat_weights = {"low_obstacle": 0.60, "locomotion": 0.35, "dodge": 0.05}
-        rsi_weights = (("low_obstacle", 0.55), ("locomotion", 0.45))
-        style_w, task_w = 0.75, 0.25
+        cat_weights = {"locomotion": 0.65, "low_obstacle": 0.35}
+        rsi_weights = (("locomotion", 0.65), ("low_obstacle", 0.35))
+        style_w, task_w = 0.65, 0.35
     else:
         cat_weights = {
             "low_obstacle": 0.45,
@@ -352,7 +370,7 @@ def main() -> None:
             ("low_obstacle", 0.35),
             ("overhead", 0.20),
         )
-        style_w, task_w = 0.75, 0.25
+        style_w, task_w = 0.65, 0.35
 
     motion_bank = AmpMotionBank.from_manifest(
         args.motion_manifest,
@@ -391,12 +409,12 @@ def main() -> None:
         amp=AmpConfig(
             style_reward_weight=style_w,
             task_reward_weight=task_w,
-            discriminator_lr=2e-5,
-            grad_penalty_weight=15.0,
+            discriminator_lr=5e-5,
+            grad_penalty_weight=10.0,
             disc_hidden_dims=(512, 256),
-            input_noise_std=0.025,
+            input_noise_std=0.02,
             disc_batch_size=1024,
-            disc_updates_per_iter=1,
+            disc_updates_per_iter=2,
             category_weights=cat_weights,
         ),
     )

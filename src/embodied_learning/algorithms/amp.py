@@ -166,7 +166,7 @@ class AmpDiscriminator(nn.Module):
             in_dim = hidden
         self.trunk = nn.Sequential(*layers)
         self.head = nn.Linear(in_dim, 1)
-        nn.init.uniform_(self.head.weight, -1.0, 1.0)
+        nn.init.uniform_(self.head.weight, -0.05, 0.05)
         nn.init.zeros_(self.head.bias)
 
     def _encode(self, s_t: Tensor, s_next: Tensor) -> Tensor:

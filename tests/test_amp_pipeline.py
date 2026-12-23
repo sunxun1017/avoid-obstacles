@@ -182,6 +182,7 @@ def test_amp_discriminator_loss_and_checkpoint_roundtrip() -> None:
         input_noise_std=0.025,
     )
     disc = AmpDiscriminator(cfg)
+    assert float(disc.head.weight.square().sum().item()) < 1.0
     buf = AmpReplayBuffer(capacity=64, frame_dim=AMP_FRAME_DIM, device="cpu")
 
     expert_s0 = torch.randn(32, AMP_FRAME_DIM) + 1.0
