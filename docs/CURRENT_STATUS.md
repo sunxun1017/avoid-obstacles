@@ -271,3 +271,9 @@ PYTHONPATH=src:. python tools/experiments/train_amp_traversal.py \
     --seed 42 --num-envs 4096 --iterations 1500 \
     --output-dir "runs/g1-amp-v6-progress-${specialist//_/-}-20261224"
 ```
+
+### 2026-12-24 · v6 进度奖励对照已启动
+
+- GitHub 代码提交 [`d0beed6`](https://github.com/sunxun1017/avoid-obstacles/commit/d0beed64f1166b612e477c578489dd068e38fced) 与 zjut 实际运行版本一致。原跨栏 GPU 4、低顶 GPU 1 的 `1aa2068` 训练均继续。新版跨栏于 18:13:52 在 GPU 0 启动，新版低顶于 18:15:02 在 GPU 5 启动。均从零单独训练，检查点位于 zjut `runs/g1-amp-v6-progress-{hurdle-step,roof}-20261224/train/`。两端清单见 [experiment.json](../runs/g1-amp-v6-progress-20261224/experiment.json)，[本地同轮对照](../runs/g1-amp-v6-progress-20261224/index.html) 在 50、150、250、500、750、1000、1250、1500 轮汇总纯数值结果。比较时不看各版本的绝对训练奖励。
+- 本地 863 项测试通过。两组在 zjut 各做了 128 环境的 2 轮训练和 1 轮恢复，均成功。独立检查覆盖平地、6 / 14 cm 单栏、三连栏及 3 种低顶，128 个初始物理状态和首帧观测逐一匹配基线。短跑权重 128/128 跌倒，只验证流程，未计入正式结果。正式训练已核对场景、专家摘要、环境参数和实际噪声分组。
+- [跨栏基线 250 轮](../runs/g1-amp-v6-20261224/reports/hurdle_step/0250/summary.json) 平地 16/16 达标、0/16 误蹲。三种障碍 0/48 完整通过、30/48 跌倒、0/48 碰撞。低顶基线第 250 轮平地 16/16 跌倒，其余场景尚在评测。低顶基线第 261 轮 PPO KL 突升至 4.396，第 262 轮回落至 0.030，保留原训练和指标，后续需结合检查点核对策略变化。
