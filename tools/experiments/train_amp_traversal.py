@@ -471,6 +471,12 @@ def main() -> None:
     parser.add_argument(
         "--include-steps", action="store_true", help="Add step platforms to v6."
     )
+    parser.add_argument(
+        "--progress-control",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Train v6 with progress rewards and a low-noise PPO cohort.",
+    )
     parser.add_argument("--eval-split", choices=("dev", "blind"))
     parser.add_argument("--episodes-per-scene", type=int, default=16)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -495,6 +501,8 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.mode == "eval":
+        if args.progress_control is not None:
+            parser.error("Progress control is a training option only.")
         if args.checkpoint is None:
             raise ValueError("--checkpoint is required in eval mode.")
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
@@ -553,6 +561,16 @@ def main() -> None:
         if args.resume
         else {}
     )
+    saved_progress = resume_meta.get("env_options", {}).get(
+        "progress_control", False
+    )
+    progress = (
+        saved_progress if args.progress_control is None else args.progress_control
+    )
+    if args.resume and progress != saved_progress:
+        parser.error("Cannot change progress control on resume.")
+    if progress and (not v6 or args.include_steps or args.specialist == "all"):
+        parser.error("Progress control requires one v6 specialist without steps.")
     terminate_on_collision = _collision_termination(
         v6, args.terminate_on_collision, resume_meta
     )
@@ -612,6 +630,7 @@ def main() -> None:
         random_rfi=False,
         rfi_amplitude_multiplier=0.0,
         noise_level=0.0,
+        progress_control=progress,
         rsi_prob=0.5,
         rsi_category_weights=(("locomotion", 1.0),),
     )
@@ -630,6 +649,8 @@ def main() -> None:
         device=args.device,
         allowed_scenes=allowed,
     )
+    if progress:
+        style_w, task_w = 0.30, 0.70
     cfg = AmpPpoConfig(
         iterations=iters,
         rollout_steps=rollout_steps,
@@ -638,6 +659,7 @@ def main() -> None:
         learning_rate=args.learning_rate,
         save_interval=save_int,
         seed=args.seed,
+        low_noise_cohort=progress,
         amp=AmpConfig(
             contextual=v6,
             replay_buffer_size=replay_capacity,

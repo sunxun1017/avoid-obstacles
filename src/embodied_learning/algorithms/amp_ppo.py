@@ -61,6 +61,7 @@ class AmpPpoConfig:
     save_interval: int = 50
     seed: int = 42
     amp: AmpConfig = field(default_factory=AmpConfig)
+    low_noise_cohort: bool = False
 
     def __post_init__(self) -> None:
         if self.iterations < 1 or self.rollout_steps < 2:
@@ -82,6 +83,10 @@ class _RolloutCounts:
         "entered_roof": "entered_roof",
         "cleared_first_obstacle": "cleared_first_obstacle",
         "cleared_obstacle": "cleared_obstacle",
+        "swing_clearance": "swing_clearance",
+        "lead_foot_clear": "lead_foot_clear",
+        "roof_recovery": "roof_recovery",
+        "stalled": "stalled_frames",
     }
 
     def __init__(self, device: torch.device) -> None:
@@ -130,6 +135,17 @@ def _adjust_ppo_lr(
             group["lr"] = min(config.max_learning_rate, group["lr"] * 1.5)
 
 
+def exploration_schedule(iteration: int) -> tuple[float, float]:
+    """Return the quiet slots' relative sigma and the global sigma ceiling.
+
+    Use completed iterations, including resumed training. Both cohorts retain
+    proper Gaussian densities for the likelihood ratio, entropy and KL.
+    """
+    blend = min(iteration / 250, 1.0)
+    anneal = min(iteration / 900, 1.0)
+    return 0.70 - 0.30 * blend, 0.8 - 0.55 * anneal
+
+
 def _build_mlp(
     in_dim: int, hidden_dims: tuple[int, ...], out_dim: int
 ) -> nn.Sequential:
@@ -163,15 +179,21 @@ class AmpActorCritic(nn.Module):
             torch.full((action_dim,), math.log(init_noise_std), dtype=torch.float32)
         )
 
-    def _dist(self, obs: Tensor) -> tuple[Normal, Tensor]:
+    def _dist(
+        self, obs: Tensor, noise_scale: Tensor | None = None
+    ) -> tuple[Normal, Tensor]:
         norm_obs = self.obs_normalizer.normalize(obs)
         mean = self.actor(norm_obs)
         std = self.log_std.clamp(-3.0, 1.0).exp().expand_as(mean)
+        if noise_scale is not None:
+            std = std * noise_scale
         return Normal(mean, std), self.critic(norm_obs).squeeze(-1)
 
     @torch.no_grad()
-    def act(self, obs: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        dist, value = self._dist(obs)
+    def act(
+        self, obs: Tensor, noise_scale: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        dist, value = self._dist(obs, noise_scale)
         action = dist.sample()
         log_prob = dist.log_prob(action).sum(dim=-1)
         return action, log_prob, value, dist.mean, dist.stddev
@@ -182,9 +204,9 @@ class AmpActorCritic(nn.Module):
         return self.actor(norm_obs)
 
     def evaluate(
-        self, obs: Tensor, actions: Tensor
+        self, obs: Tensor, actions: Tensor, noise_scale: Tensor | None = None
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        dist, value = self._dist(obs)
+        dist, value = self._dist(obs, noise_scale)
         log_prob = dist.log_prob(actions).sum(dim=-1)
         entropy = dist.entropy().sum(dim=-1)
         return log_prob, entropy, value, dist.mean, dist.stddev
@@ -301,6 +323,8 @@ def train_amp_ppo(
     env_steps = 0
     if resume is not None:
         ckpt = _load_training_checkpoint(resume, device, config.amp)
+        if ckpt["config"].get("low_noise_cohort", False) != config.low_noise_cohort:
+            raise ValueError("Cannot change the PPO exploration schedule on resume.")
         ac.load_state_dict(ckpt["actor_critic"], strict=True)
         ppo_opt.load_state_dict(ckpt["ppo_optimizer"])
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
@@ -369,7 +393,15 @@ def train_amp_ppo(
     rew_buf = torch.zeros((t_steps, n_envs), device=device)
     done_buf = torch.zeros((t_steps, n_envs), device=device)
 
+    scales = None
+    if config.low_noise_cohort:
+        scales = torch.ones(n_envs, 1, device=device)
     for it in range(start_iter, start_iter + config.iterations):
+        if scales is not None:
+            quiet, cap = exploration_schedule(it)
+            scales[::4] = quiet
+            with torch.no_grad():
+                ac.log_std.clamp_(-3.0, math.log(cap))
         task_rew_sum = 0.0
         style_rew_sum = 0.0
         counts = _RolloutCounts(device)
@@ -380,7 +412,7 @@ def train_amp_ppo(
         for step_idx in range(t_steps):
             obs_buf[step_idx] = obs
             ac.obs_normalizer.update(obs)
-            action, logp, val, mu, sd = ac.act(obs)
+            action, logp, val, mu, sd = ac.act(obs, scales)
             next_obs, task_rew, dones, infos = env.step(action)
             env_steps += n_envs
 
@@ -454,7 +486,10 @@ def train_amp_ppo(
             for start in range(0, total_batch, mb_size):
                 idx = perm[start : start + mb_size]
                 new_logp, entropy, new_val, new_mu, new_sd = ac.evaluate(
-                    flat_obs[idx], flat_act[idx]
+                    flat_obs[idx],
+                    flat_act[idx],
+                    # The rollout is flattened time-major, then shuffled.
+                    scales[idx % n_envs] if scales is not None else None,
                 )
                 ratio = (new_logp - flat_logp[idx]).exp()
                 surr1 = -flat_adv[idx] * ratio
@@ -502,6 +537,10 @@ def train_amp_ppo(
                 vf_loss_acc += float(vf_loss.item())
                 kl_acc += kl_val
                 n_mb += 1
+
+        if scales is not None:
+            with torch.no_grad():
+                ac.log_std.clamp_(-3.0, math.log(cap))
 
         # Retain exactly the context used for each valid policy reward.
         if amp_t_list:
@@ -562,6 +601,15 @@ def train_amp_ppo(
             **counts.metrics(),
             **disc_metrics,
         }
+        if scales is not None:
+            last_metrics.update(
+                {
+                    "exploration/quiet_scale": quiet,
+                    "exploration/std_cap": cap,
+                    "exploration/quiet_std": float(std_buf[:, ::4].mean()),
+                    "exploration/all_std": float(std_buf.mean()),
+                }
+            )
         if not all(math.isfinite(v) for v in last_metrics.values()):
             raise RuntimeError(
                 f"Non-finite AMP-PPO metric at iter {it + 1}: {last_metrics}"

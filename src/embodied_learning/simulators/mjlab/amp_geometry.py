@@ -175,7 +175,9 @@ class AmpGeometry:
         p, d = self._foot_ends(native)
         return (p[..., 2] - d[..., 2].abs() - self.foot_r).amin(dim=1)
 
-    def measure(self, native, scene_ids: Tensor) -> dict[str, Tensor]:
+    def measure(
+        self, native, scene_ids: Tensor, *, per_foot: bool = False
+    ) -> dict[str, Tensor]:
         """Measure the physical head sphere and foot capsule ends and midpoints."""
         head = native.sim.data.geom_xpos[:, self.head] - native.scene.env_origins
         p, d = self._foot_ends(native)
@@ -191,7 +193,16 @@ class AmpGeometry:
             .gather(2, idx[..., None, None].expand(-1, -1, 1, 3))
             .squeeze(2)
         )
+        bounds = {}
+        if per_foot:
+            span = d.abs() + self.foot_r[None, :, None]
+            lower = (p - span).reshape(-1, 2, 7, 3).amin(dim=2)
+            front = (p[..., 0] + span[..., 0]).reshape(-1, 2, 7).amax(dim=2)
+            bounds["foot_bounds"] = torch.stack(
+                (lower[..., 0], front, lower[..., 2]), dim=-1
+            )
         return dict(
+            **bounds,
             head_top_z=head[:, 2] + self.head_radius,
             head_sdf=sdf[:, 0],
             head_grad=normals[:, 0],

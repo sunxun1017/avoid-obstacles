@@ -48,6 +48,7 @@ from embodied_learning.simulators.mjlab.amp_geometry import (
     record_substep_contacts,
 )
 from embodied_learning.simulators.mjlab.field_traversal import _box_spec
+from embodied_learning.tasks.amp_progress import ProgressReward
 from embodied_learning.tasks.cat_amp_reward import (
     AMP_FIELD_TASK_SCALES,
     AmpFieldRewardInputs,
@@ -88,6 +89,7 @@ class CatAmpEnvOptions:
     rsi_category_weights: tuple[tuple[str, float], ...] | None = None
     v6: bool = False
     balanced_starts: bool = False
+    progress_control: bool = False
 
 
 class _AmpFieldState:
@@ -133,6 +135,7 @@ class _AmpFieldState:
         self.reached_goal_once = torch.zeros(
             num_envs, dtype=torch.bool, device=device
         )
+        self.progress: ProgressReward | None = None
         self.generation = 0
 
 
@@ -178,6 +181,9 @@ def _reset_amp_scene(env: Any, env_ids: Tensor | None) -> None:
     state.prev_goal_dist[env_ids] = (state.goals[env_ids, :2] - init_xy_local).norm(
         dim=-1
     )
+
+    if state.progress is not None:
+        state.progress.reset(env_ids, state.prev_goal_dist[env_ids])
 
     q_init = robot.data.default_joint_pos[env_ids].clone()
     dq_init = robot.data.default_joint_vel[env_ids].clone()
@@ -397,6 +403,12 @@ class CatAmpEnv:
             balanced_starts=self.options.balanced_starts,
         )
 
+        if self.options.progress_control:
+            if not self.options.v6 or any("step" in s.id for s in manifest.scenes):
+                raise ValueError("Progress control requires v6 without steps.")
+            count = max(1, max(len(s.boxes) for s in manifest.scenes))
+            state.progress = ProgressReward(self.num_envs, count, self.device)
+
         class _NativeAmpEnv(ManagerBasedRlEnv):
             def __init__(self) -> None:
                 self.amp_field_state = state
@@ -521,7 +533,9 @@ class CatAmpEnv:
 
         q_exp = root_quat.unsqueeze(1).expand(-1, len(G1_BODY_SCHEMA), -1)
         gf_b = quat_rotate_inverse_wxyz(q_exp, guidance)
-        geom = self.native.amp_geometry.measure(self.native, self.state.scene_ids)
+        geom = self.native.amp_geometry.measure(
+            self.native, self.state.scene_ids, per_foot=self.options.progress_control
+        )
         sdf, grad = sample.sdf, sample.sdf_gradient
         if self.options.v6:
             sdf, grad = sdf.clone(), grad.clone()
@@ -685,6 +699,9 @@ class CatAmpEnv:
             feet_quat_w=feet_quat_w,
         )
         terms = compute_amp_field_task_terms(rew_inputs)
+        progress = self.state.progress
+        if progress is not None:
+            terms["action_rate"] *= 0.5
         task_reward = aggregate_amp_field_task_reward(
             terms, AMP_FIELD_TASK_SCALES, dt=0.02
         )
@@ -709,6 +726,19 @@ class CatAmpEnv:
                 self.state.prev_goal_dist - aux["goal_dist"],
                 target_progress=aux["target_speed"] * self.native.step_dt,
             )
+        if progress is not None:
+            drive, pace_gate, stalled = progress.motion(
+                aux["goal_dist"],
+                events["safe_progress"],
+                braking=self.options.arrival_ramp_start_m,
+                target_step=self.options.target_speed_m_s * self.native.step_dt,
+            )
+            geo = self.native.amp_geometry
+            stages, signals = progress.passage(
+                geo.boxes[self.state.scene_ids], aux, events, geo.cleared, q[:, 14]
+            )
+            events.update(signals, stalled=stalled)
+            task_reward += drive + stages - 4.0 * fall.float()
         self.state.prev_goal_dist.copy_(aux["goal_dist"])
 
         v_xy_norm = data.root_link_lin_vel_w[:, :2].norm(dim=-1)
@@ -748,6 +778,12 @@ class CatAmpEnv:
         unit_dir_xy = dir_xy / dir_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         proj_speed = (data.root_link_lin_vel_w[:, :2] * unit_dir_xy).sum(dim=-1)
         forward_gate = (proj_speed / 0.25).clamp(0.15, 1.0)
+        if progress is not None:
+            forward_gate = torch.where(
+                aux["goal_dist"] > self.options.arrival_ramp_start_m,
+                pace_gate,
+                (proj_speed / 0.25).clamp(0.0, 1.0),
+            )
         stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.30).to(
             dtype=torch.float32
         )
