@@ -365,7 +365,17 @@ def test_amp_ppo_train_and_resume_synthetic(tmp_path: Path) -> None:
         save_interval=2,
         amp=AmpConfig(disc_hidden_dims=(32, 16), disc_batch_size=16),
     )
-    ckpt2 = train_amp_ppo(env, bank, cfg2, out2, resume=ckpt1, git_head="abc123")
+    records = []
+    ckpt2 = train_amp_ppo(
+        env,
+        bank,
+        cfg2,
+        out2,
+        resume=ckpt1,
+        git_head="abc123",
+        on_metrics=records.append,
+    )
+    assert [row["iter"] for row in records] == [4, 5]
     _, loaded2 = load_amp_policy(ckpt2, device="cpu")
     assert loaded2["completed_iterations"] == 5
     assert "events/settled_stands" in loaded2["last_metrics"]
@@ -422,9 +432,7 @@ def test_voxel_heightmap_and_foot_guidance() -> None:
     assert float(ceil_hm[2].min().item()) == pytest.approx(1.175, abs=0.03)
 
     # Yaw invariance: heading +Y sees bar placed along +Y at (0, 0.4).
-    y_bar = _make_field(
-        "bar_y", (SceneBox((0.0, 0.4, 0.06), (0.5, 0.08, 0.06)),)
-    )
+    y_bar = _make_field("bar_y", (SceneBox((0.0, 0.4, 0.06), (0.5, 0.08, 0.06)),))
     hbank_y = VoxelHeightmapBank((y_bar,), device="cpu")
     g_y, _ = hbank_y.sample_local_maps(
         torch.tensor([[0.0, 0.0]]),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -196,6 +197,7 @@ def train_amp_ppo(
     init_from: Path | None = None,
     git_head: str = "",
     extra_metadata: dict[str, Any] | None = None,
+    on_metrics: Callable[[dict[str, float]], None] | None = None,
 ) -> Path:
     """Run vectorized AMP-PPO training and persist checkpoints + metrics."""
     if resume is not None and init_from is not None:
@@ -250,9 +252,7 @@ def train_amp_ppo(
             )
         src_ac: dict[str, Tensor] = ckpt["actor_critic"]
         expected_keys = {
-            k
-            for k in ac.state_dict()
-            if k.startswith(("obs_normalizer.", "actor."))
+            k for k in ac.state_dict() if k.startswith(("obs_normalizer.", "actor."))
         }
         missing = expected_keys - set(src_ac)
         if missing:
@@ -492,6 +492,9 @@ def train_amp_ppo(
 
         with (output_dir / "metrics.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(last_metrics) + "\n")
+
+        if on_metrics is not None:
+            on_metrics(last_metrics)
 
         if (it + 1) % config.save_interval == 0:
             _save_amp_checkpoint(

@@ -7,6 +7,8 @@ import argparse
 import json
 import subprocess
 import sys
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -15,6 +17,7 @@ CODE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CODE / "src"))
 
 from embodied_learning.algorithms.amp import AmpConfig
+from embodied_learning.algorithms.amp_metrics import write_scalars
 from embodied_learning.algorithms.amp_ppo import (
     AmpPpoConfig,
     load_amp_policy,
@@ -214,9 +217,9 @@ def evaluate_policy(
                 obs, _, dones, infos = env.step(act)
                 active = ~done_ever
                 if active.any():
-                    fq = env.robot.data.body_link_quat_w[
-                        active
-                    ][:, env.foot_body_ids]
+                    fq = env.robot.data.body_link_quat_w[active][
+                        :, env.foot_body_ids
+                    ]
                     fw, fx, fy, fz = fq.unbind(-1)
                     sinp = (2.0 * (fw * fy - fz * fx)).clamp(-1.0, 1.0)
                     foot_pitch_samples.append(
@@ -315,6 +318,7 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--terminate-on-collision", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--no-tensorboard", action="store_true")
     args = parser.parse_args()
 
     out = args.output_dir
@@ -418,12 +422,22 @@ def main() -> None:
             category_weights=cat_weights,
         ),
     )
-    try:
+    with ExitStack() as stack:
+        stack.callback(env.close)
+        on_metrics = None
+        if not args.no_tensorboard:
+            from torch.utils.tensorboard import SummaryWriter
+
+            log_dir = out / "train" / "tensorboard"
+            writer = stack.enter_context(SummaryWriter(str(log_dir), flush_secs=10))
+            on_metrics = partial(write_scalars, writer)
+            print(f"TensorBoard: {log_dir}", flush=True)
         latest = train_amp_ppo(
             env,
             motion_bank,
             cfg,
             out / "train",
+            on_metrics=on_metrics,
             resume=args.resume,
             init_from=args.init_from,
             git_head=_git_head(),
@@ -436,8 +450,6 @@ def main() -> None:
             },
         )
         print(f"Training finished -> {latest}")
-    finally:
-        env.close()
 
 
 if __name__ == "__main__":
