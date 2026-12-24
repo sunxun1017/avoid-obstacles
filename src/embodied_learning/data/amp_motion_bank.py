@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -19,6 +20,52 @@ from embodied_learning.data.amp_features import (
     AmpFeatureSpec,
 )
 
+AMP_CONTEXT_NAMES = ("locomotion", "overhead", "hurdle", "stand", "step")
+_CLIP_WIDTHS = {
+    "amp_obs": AMP_FRAME_DIM,
+    "joint_pos": AMP_JOINT_DIM,
+    "joint_vel": AMP_JOINT_DIM,
+    "root_pos_w": 3,
+    "root_quat_wxyz": 4,
+    "root_lin_vel_w": 3,
+    "root_ang_vel_w": 3,
+}
+
+
+def _frame_metadata(
+    n: int,
+    frame_context: np.ndarray | None,
+    rsi_valid: np.ndarray | None,
+    phase_weight: np.ndarray | None,
+) -> dict[str, np.ndarray]:
+    """Validate optional per-frame metadata when writing and reading clips."""
+    arrays = {}
+    if frame_context is not None:
+        ctx = np.asarray(frame_context)
+        if (
+            ctx.shape != (n,)
+            or ctx.dtype.kind not in "iu"
+            or (ctx < 0).any()
+            or (ctx >= len(AMP_CONTEXT_NAMES)).any()
+        ):
+            raise ValueError("Expected integer frame_context [T] in [0, 4].")
+        arrays["frame_context"] = ctx.astype(np.int64)
+    if rsi_valid is not None:
+        valid = np.asarray(rsi_valid)
+        if valid.shape != (n,) or valid.dtype.kind != "b":
+            raise ValueError("Expected boolean rsi_valid [T].")
+        arrays["rsi_valid"] = valid
+    if phase_weight is not None:
+        weight = np.asarray(phase_weight, dtype=np.float32)
+        if (
+            weight.shape != (n,)
+            or not np.isfinite(weight).all()
+            or (weight < 0).any()
+        ):
+            raise ValueError("Expected finite nonnegative phase_weight [T].")
+        arrays["phase_weight"] = weight
+    return arrays
+
 
 @dataclass(frozen=True)
 class AmpClipMetadata:
@@ -32,6 +79,7 @@ class AmpClipMetadata:
     fps: float
     source: str
     license: str = "research"
+    sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.category not in AMP_CATEGORIES:
@@ -40,13 +88,51 @@ class AmpClipMetadata:
             raise ValueError(f"Unknown AMP contact_type: {self.contact_type}")
         if self.num_frames < 2:
             raise ValueError("AMP clip must have at least 2 frames.")
-        if self.fps <= 0:
+        if not np.isfinite(self.fps) or self.fps <= 0:
             raise ValueError("AMP clip fps must be positive.")
 
 
 def manifest_sha256(manifest_path: Path) -> str:
     """Return SHA256 hex digest of a motion bank manifest file."""
     return hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+
+def _read_frames(
+    data: np.lib.npyio.NpzFile, meta: AmpClipMetadata, schema_fps: float | None
+) -> dict[str, np.ndarray]:
+    """Validate every v6 frame, including the last (transition destination)."""
+    strict = meta.source == "g1_scene_v6"
+    if strict:
+        required = {
+            *_CLIP_WIDTHS,
+            "fps",
+            "frame_context",
+            "phase_weight",
+            "rsi_valid",
+        }
+        missing = required.difference(data.files)
+        if missing:
+            raise ValueError(f"{meta.clip_id} missing arrays: {sorted(missing)}")
+        fps = data["fps"]
+        if (
+            fps.size != 1
+            or fps.item() != meta.fps
+            or meta.fps != schema_fps
+            or meta.fps != AmpFeatureSpec().fps
+        ):
+            raise ValueError(f"{meta.clip_id} requires matching 50 Hz fps.")
+    arrays = {}
+    for key, width in _CLIP_WIDTHS.items():
+        values = np.asarray(data[key], dtype=np.float32)
+        if strict:
+            if values.shape != (meta.num_frames, width):
+                raise ValueError(
+                    f"{meta.clip_id} expected {key} [{meta.num_frames}, {width}]."
+                )
+            if not np.isfinite(values).all():
+                raise ValueError(f"{meta.clip_id} contains non-finite {key}.")
+        arrays[key] = values
+    return arrays
 
 
 def save_amp_clip_npz(
@@ -60,6 +146,9 @@ def save_amp_clip_npz(
     root_lin_vel_w: np.ndarray,
     root_ang_vel_w: np.ndarray,
     fps: float = 50.0,
+    frame_context: np.ndarray | None = None,
+    rsi_valid: np.ndarray | None = None,
+    phase_weight: np.ndarray | None = None,
 ) -> None:
     """Persist a standardized 29-DoF AMP motion clip to compressed .npz."""
     amp_arr = np.asarray(amp_obs, dtype=np.float32)
@@ -87,6 +176,7 @@ def save_amp_clip_npz(
         root_ang_vel_w=np.asarray(root_ang_vel_w, dtype=np.float32),
         fps=np.asarray([fps], dtype=np.float32),
         schema_version=np.asarray([AmpFeatureSpec().version]),
+        **_frame_metadata(len(amp_arr), frame_context, rsi_valid, phase_weight),
     )
 
 
@@ -101,7 +191,10 @@ def write_amp_manifest(
     payload = {
         "schema": asdict(feature_spec),
         "num_clips": len(clips),
-        "clips": [asdict(clip) for clip in clips],
+        "clips": [
+            {k: v for k, v in asdict(clip).items() if v is not None}
+            for clip in clips
+        ],
     }
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(
@@ -129,6 +222,9 @@ class AmpMotionBank:
         ref_root_lin_vel_w: Tensor | None = None,
         ref_root_ang_vel_w: Tensor | None = None,
         manifest_digest: str = "",
+        transition_context: Tensor | None = None,
+        phase_weight: Tensor | None = None,
+        rsi_valid: Tensor | None = None,
     ) -> None:
         if (
             s_t.ndim != 2
@@ -153,10 +249,25 @@ class AmpMotionBank:
         self.device = s_t.device
 
         self._indices_by_category: dict[str, Tensor] = {}
+        self._context_pools: dict[int, tuple[Tensor, Tensor]] = {}
+        self._rsi_indices: dict[str, Tensor] = {}
         for idx, cat in enumerate(categories):
             matches = torch.nonzero(category_ids == idx, as_tuple=False).squeeze(-1)
             if len(matches) > 0:
                 self._indices_by_category[cat] = matches
+                if rsi_valid is not None:
+                    safe = matches[rsi_valid[matches]]
+                    if len(safe):
+                        self._rsi_indices[cat] = safe
+        if transition_context is not None:
+            if phase_weight is None:
+                phase_weight = torch.ones_like(
+                    transition_context, dtype=torch.float32
+                )
+            for i in range(len(AMP_CONTEXT_NAMES)):
+                pool = torch.where((transition_context == i) & (phase_weight > 0))[0]
+                if len(pool):
+                    self._context_pools[i] = (pool, phase_weight[pool])
 
     @property
     def num_transitions(self) -> int:
@@ -165,6 +276,16 @@ class AmpMotionBank:
     @property
     def available_categories(self) -> tuple[str, ...]:
         return tuple(self._indices_by_category.keys())
+
+    @property
+    def available_contexts(self) -> tuple[int, ...]:
+        """Return the codes with positive-weight expert transitions."""
+        return tuple(self._context_pools)
+
+    @property
+    def num_valid_rsi(self) -> int:
+        """Count eligible locomotion reset frames at the starts of transitions."""
+        return len(self._rsi_indices.get("locomotion", ()))
 
     @classmethod
     def from_manifest(
@@ -193,6 +314,9 @@ class AmpMotionBank:
         quat_list: list[np.ndarray] = []
         lin_list: list[np.ndarray] = []
         ang_list: list[np.ndarray] = []
+        contexts: list[np.ndarray] = []
+        weights: list[np.ndarray] = []
+        rsi_masks: list[np.ndarray] = []
 
         cat_to_id = {name: i for i, name in enumerate(AMP_CATEGORIES)}
 
@@ -217,9 +341,16 @@ class AmpMotionBank:
             clip_file = Path(meta.path)
             if not clip_file.is_absolute():
                 clip_file = path.parent / clip_file
-            with np.load(clip_file) as data:
-                obs = np.asarray(data["amp_obs"], dtype=np.float32)
-                if obs.shape[0] < 2 or obs.shape[1] != AMP_FRAME_DIM:
+            source: Path | io.BytesIO = clip_file
+            if meta.sha256 is not None:
+                content = clip_file.read_bytes()
+                if hashlib.sha256(content).hexdigest() != meta.sha256:
+                    raise ValueError(f"AMP clip sha256 mismatch in {clip_file}.")
+                source = io.BytesIO(content)
+            with np.load(source) as data:
+                arrays = _read_frames(data, meta, raw["schema"].get("fps"))
+                obs = arrays["amp_obs"]
+                if obs.ndim != 2 or len(obs) < 2 or obs.shape[1] != AMP_FRAME_DIM:
                     raise ValueError(f"Invalid amp_obs shape in {clip_file}.")
                 s_t_list.append(obs[:-1])
                 s_next_list.append(obs[1:])
@@ -228,20 +359,42 @@ class AmpMotionBank:
                         obs.shape[0] - 1, cat_to_id[meta.category], dtype=np.int64
                     )
                 )
-                q_list.append(np.asarray(data["joint_pos"], dtype=np.float32)[:-1])
-                dq_list.append(np.asarray(data["joint_vel"], dtype=np.float32)[:-1])
-                pos_list.append(
-                    np.asarray(data["root_pos_w"], dtype=np.float32)[:-1]
+                q_list.append(arrays["joint_pos"][:-1])
+                dq_list.append(arrays["joint_vel"][:-1])
+                pos_list.append(arrays["root_pos_w"][:-1])
+                quat_list.append(arrays["root_quat_wxyz"][:-1])
+                root_lin = arrays["root_lin_vel_w"]
+                lin_list.append(root_lin[:-1])
+                ang_list.append(arrays["root_ang_vel_w"][:-1])
+                tags = _frame_metadata(
+                    len(obs),
+                    data.get("frame_context"),
+                    data.get("rsi_valid"),
+                    data.get("phase_weight"),
                 )
-                quat_list.append(
-                    np.asarray(data["root_quat_wxyz"], dtype=np.float32)[:-1]
-                )
-                lin_list.append(
-                    np.asarray(data["root_lin_vel_w"], dtype=np.float32)[:-1]
-                )
-                ang_list.append(
-                    np.asarray(data["root_ang_vel_w"], dtype=np.float32)[:-1]
-                )
+                context = tags.get("frame_context")
+                if context is None:
+                    # V5 stored both hurdles and steps as low_obstacle.
+                    legacy = {"locomotion": 0, "overhead": 1, "stand": 3}
+                    code = legacy.get(meta.category, -1)
+                    if meta.category == "low_obstacle":
+                        code = 4 if meta.clip_id.lower().startswith("step_") else 2
+                    context = np.full(len(obs), code, dtype=np.int64)
+                # The environment labels the state after the action. RSI resets
+                # to the source frame and must be screened at that position.
+                contexts.append(context[1:])
+                weight = tags.get("phase_weight", np.ones(len(obs), np.float32))
+                weights.append(weight[1:])
+                safe = tags.get("rsi_valid")
+                if safe is None:
+                    # Body-frame forward speed and yaw rate use the v1 layout.
+                    safe = (
+                        (obs[:, 62] > 0.25)
+                        & (np.abs(obs[:, 67]) < 0.60)
+                        & (root_lin[:, 0] > 0.25)
+                        & (meta.category == "locomotion")
+                    )
+                rsi_masks.append((safe & (context == 0))[:-1])
                 clips_meta.append(meta)
 
         if not s_t_list:
@@ -271,16 +424,48 @@ class AmpMotionBank:
                 dev
             ),
             manifest_digest=manifest_sha256(path),
+            transition_context=torch.from_numpy(np.concatenate(contexts)).to(dev),
+            phase_weight=torch.from_numpy(np.concatenate(weights)).to(dev),
+            rsi_valid=torch.from_numpy(np.concatenate(rsi_masks)).to(dev),
         )
+
+    def resolve_context(self, context: Tensor) -> Tensor:
+        """Route unsupported step segments to walking for scoring and replay."""
+        if context.ndim != 1 or context.dtype != torch.long:
+            raise ValueError("AMP context must be int64 [B].")
+        if 4 not in self._context_pools:
+            return torch.where(context == 4, 0, context)
+        return context
+
+    def sample_context_transitions(
+        self, context: Tensor, *, generator: torch.Generator | None = None
+    ) -> tuple[Tensor, Tensor]:
+        """Match each policy context with a phase-weighted expert transition."""
+        context = self.resolve_context(context)
+        idx = torch.empty_like(context)
+        codes, counts = context.unique(return_counts=True)
+        for code, count in zip(codes.tolist(), counts.tolist(), strict=True):
+            if code not in self._context_pools:
+                raise ValueError(f"No expert transitions for AMP context {code}.")
+            pool, weights = self._context_pools[code]
+            pick = torch.multinomial(weights, count, True, generator=generator)
+            idx[context == code] = pool[pick]
+        return self.s_t[idx], self.s_next[idx]
 
     def _sample_indices(
         self,
         batch_size: int,
         category_weights: dict[str, float] | None = None,
         generator: torch.Generator | None = None,
+        only_valid_rsi: bool = False,
     ) -> Tensor:
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1.")
+        pools = self._rsi_indices if only_valid_rsi else self._indices_by_category
+        if only_valid_rsi and not pools:
+            raise ValueError("No valid flat-ground RSI states in the motion bank.")
+        if only_valid_rsi and not category_weights:
+            category_weights = {cat: float(len(pool)) for cat, pool in pools.items()}
         if not category_weights:
             return torch.randint(
                 0,
@@ -293,12 +478,19 @@ class AmpMotionBank:
         active = [
             (cat, float(weight))
             for cat, weight in category_weights.items()
-            if weight > 0.0 and cat in self._indices_by_category
+            if weight > 0.0 and cat in pools
         ]
         if not active:
             raise ValueError(
                 "None of the weighted AMP categories exist in this bank."
             )
+        if only_valid_rsi and len(active) == 1:
+            pool = pools[active[0][0]]
+            return pool[
+                torch.randint(
+                    len(pool), (batch_size,), device=self.device, generator=generator
+                )
+            ]
 
         probs = torch.tensor(
             [w for _, w in active], dtype=torch.float32, device=self.device
@@ -313,7 +505,7 @@ class AmpMotionBank:
             count = int(mask.sum().item())
             if count == 0:
                 continue
-            pool = self._indices_by_category[cat_name]
+            pool = pools[cat_name]
             pick = torch.randint(
                 0, len(pool), (count,), device=self.device, generator=generator
             )
@@ -339,6 +531,7 @@ class AmpMotionBank:
         *,
         category_weights: dict[str, float] | None = None,
         generator: torch.Generator | None = None,
+        only_valid_rsi: bool = False,
     ) -> dict[str, Tensor]:
         """Sample full 29-DoF reference states for optional RSI resets."""
         if (
@@ -351,7 +544,10 @@ class AmpMotionBank:
         ):
             raise RuntimeError("Reference state arrays were not loaded.")
         idx = self._sample_indices(
-            batch_size, category_weights=category_weights, generator=generator
+            batch_size,
+            category_weights=category_weights,
+            generator=generator,
+            only_valid_rsi=only_valid_rsi,
         )
         return {
             "joint_pos": self.ref_joint_pos[idx],

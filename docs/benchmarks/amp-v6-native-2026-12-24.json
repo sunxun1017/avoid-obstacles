@@ -1,0 +1,458 @@
+[
+  {
+    "name": "bar_16_l",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 869,
+    "min_pelvis_m": 0.6941459774971008,
+    "terminal_x": 2.157076835632324,
+    "settled_3s": true,
+    "entered_roof": 0,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": null,
+    "overlapped_roof": 0,
+    "first_event_step": {
+      "entered_roof": [
+        0
+      ],
+      "cleared_first_obstacle": [
+        415
+      ],
+      "cleared_obstacle": [
+        415
+      ],
+      "reached_goal_once": [
+        650
+      ],
+      "settled_stand": [
+        786
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "bar_16_r",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 897,
+    "min_pelvis_m": 0.6947180032730103,
+    "terminal_x": 2.057084560394287,
+    "settled_3s": true,
+    "entered_roof": 0,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": null,
+    "overlapped_roof": 0,
+    "first_event_step": {
+      "entered_roof": [
+        0
+      ],
+      "cleared_first_obstacle": [
+        415
+      ],
+      "cleared_obstacle": [
+        415
+      ],
+      "reached_goal_once": [
+        678
+      ],
+      "settled_stand": [
+        814
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "bars_08_10_08_r",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 1051,
+    "min_pelvis_m": 0.695325493812561,
+    "terminal_x": 2.0570969581604004,
+    "settled_3s": true,
+    "entered_roof": 0,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": null,
+    "overlapped_roof": 0,
+    "first_event_step": {
+      "entered_roof": [
+        0
+      ],
+      "cleared_first_obstacle": [
+        331
+      ],
+      "cleared_obstacle": [
+        653
+      ],
+      "reached_goal_once": [
+        830
+      ],
+      "settled_stand": [
+        968
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "bars_10_12_10_l",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 1023,
+    "min_pelvis_m": 0.6946620941162109,
+    "terminal_x": 2.1570870876312256,
+    "settled_3s": true,
+    "entered_roof": 0,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": null,
+    "overlapped_roof": 0,
+    "first_event_step": {
+      "entered_roof": [
+        0
+      ],
+      "cleared_first_obstacle": [
+        331
+      ],
+      "cleared_obstacle": [
+        653
+      ],
+      "reached_goal_once": [
+        803
+      ],
+      "settled_stand": [
+        940
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "flat_l",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 820,
+    "min_pelvis_m": 0.7431410551071167,
+    "terminal_x": 2.1570870876312256,
+    "settled_3s": true,
+    "entered_roof": 0,
+    "cleared_first_obstacle": 0,
+    "cleared_obstacle": 0,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": null,
+    "overlapped_roof": 0,
+    "first_event_step": {
+      "entered_roof": [
+        0
+      ],
+      "cleared_first_obstacle": [
+        0
+      ],
+      "cleared_obstacle": [
+        0
+      ],
+      "reached_goal_once": [
+        600
+      ],
+      "settled_stand": [
+        737
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "roof_115_100_r",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 904,
+    "min_pelvis_m": 0.6491206884384155,
+    "terminal_x": 2.0571115016937256,
+    "settled_3s": true,
+    "entered_roof": 1,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": 1.0861040353775024,
+    "overlapped_roof": 1,
+    "first_event_step": {
+      "entered_roof": [
+        305
+      ],
+      "cleared_first_obstacle": [
+        439
+      ],
+      "cleared_obstacle": [
+        439
+      ],
+      "reached_goal_once": [
+        681
+      ],
+      "settled_stand": [
+        821
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "roof_115_130_l",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 876,
+    "min_pelvis_m": 0.6492071151733398,
+    "terminal_x": 2.157111883163452,
+    "settled_3s": true,
+    "entered_roof": 1,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": 1.0860928297042847,
+    "overlapped_roof": 1,
+    "first_event_step": {
+      "entered_roof": [
+        280
+      ],
+      "cleared_first_obstacle": [
+        455
+      ],
+      "cleared_obstacle": [
+        455
+      ],
+      "reached_goal_once": [
+        653
+      ],
+      "settled_stand": [
+        793
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  },
+  {
+    "name": "roof_120_160_r",
+    "settings": {
+      "noise_level": 0.0,
+      "kp_scale": 1.0,
+      "kd_scale": 1.0,
+      "external_push": false,
+      "random_rfi": false,
+      "control_hz": 50,
+      "physics_hz": 500,
+      "foot_friction": 0.6
+    },
+    "control_steps": 904,
+    "min_pelvis_m": 0.6722668409347534,
+    "terminal_x": 2.057111978530884,
+    "settled_3s": true,
+    "entered_roof": 1,
+    "cleared_first_obstacle": 1,
+    "cleared_obstacle": 1,
+    "reached_goal_once": 1,
+    "settled_stand": 1,
+    "collision": 0,
+    "fall": 0,
+    "flat_false_crouch": 0,
+    "safe_arrival": 1,
+    "safe_success": 1,
+    "fall_after_reach": 0,
+    "fall_without_contact": 0,
+    "peak_head_top_under_roof_median": 1.144115686416626,
+    "overlapped_roof": 1,
+    "first_event_step": {
+      "entered_roof": [
+        272
+      ],
+      "cleared_first_obstacle": [
+        484
+      ],
+      "cleared_obstacle": [
+        484
+      ],
+      "reached_goal_once": [
+        681
+      ],
+      "settled_stand": [
+        821
+      ],
+      "collision": [
+        0
+      ],
+      "fall": [
+        0
+      ],
+      "flat_false_crouch": [
+        0
+      ]
+    }
+  }
+]

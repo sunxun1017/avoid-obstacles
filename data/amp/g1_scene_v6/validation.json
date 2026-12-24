@@ -1,0 +1,1624 @@
+{
+  "settings": {
+    "noise_level": 0.0,
+    "kp_scale": 1.0,
+    "kd_scale": 1.0,
+    "external_push": false,
+    "random_rfi": false,
+    "control_hz": 50,
+    "physics_hz": 500,
+    "foot_friction": 0.6
+  },
+  "mujoco": "3.11.0",
+  "clips": {
+    "bar_04_l": {
+      "name": "bar_04_l",
+      "kind": "bar",
+      "heights": [
+        0.04
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.02
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.02
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8690,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031536,
+      "nearest_geom": "right_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.69554,
+      "joint_limit_margin_rad": 0.061159,
+      "torque_clipped_steps": 10,
+      "both_feet_clear_s": [
+        [
+          8.282,
+          7.292
+        ]
+      ],
+      "sha256": "80a6282656739a05bc65406eb7fbd259c120b932e46dffb4cc4dd407a5dd7455"
+    },
+    "bar_07_l": {
+      "name": "bar_07_l",
+      "kind": "bar",
+      "heights": [
+        0.07
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.035
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.035
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8690,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.03155,
+      "nearest_geom": "right_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.695437,
+      "joint_limit_margin_rad": 0.057926,
+      "torque_clipped_steps": 10,
+      "both_feet_clear_s": [
+        [
+          8.284,
+          7.292
+        ]
+      ],
+      "sha256": "016b7fd6d0668e4246f48e4fc7fef62d79cc7e0b4775a25a149e026205d19d55"
+    },
+    "bar_10_l": {
+      "name": "bar_10_l",
+      "kind": "bar",
+      "heights": [
+        0.1
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8690,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031468,
+      "nearest_geom": "right_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.695406,
+      "joint_limit_margin_rad": 0.053736,
+      "torque_clipped_steps": 19,
+      "both_feet_clear_s": [
+        [
+          8.286,
+          7.292
+        ]
+      ],
+      "sha256": "6a479f338d981d2c51119201a4a8663832c2c5dad51d98d30896ec412ad5af54"
+    },
+    "bar_13_l": {
+      "name": "bar_13_l",
+      "kind": "bar",
+      "heights": [
+        0.13
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.065
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.065
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8690,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.03129,
+      "nearest_geom": "left_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.694854,
+      "joint_limit_margin_rad": 0.051746,
+      "torque_clipped_steps": 19,
+      "both_feet_clear_s": [
+        [
+          8.286,
+          7.292
+        ]
+      ],
+      "sha256": "84f381dae44e2a7a7d42ff1246a1d8c4b2fa4e832d5e9c5c9d6415a56c124346"
+    },
+    "bar_16_l": {
+      "name": "bar_16_l",
+      "kind": "bar",
+      "heights": [
+        0.16
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.08
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.08
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8690,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.013966,
+      "nearest_geom": "left_shin_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.693798,
+      "joint_limit_margin_rad": 0.052742,
+      "torque_clipped_steps": 12,
+      "both_feet_clear_s": [
+        [
+          8.286,
+          7.292
+        ]
+      ],
+      "sha256": "03a7b9ffeea2ddfd84a8be592e181dd87ac64ede1572c706af438dc9fa437bd7"
+    },
+    "bars_08_10_08_l": {
+      "name": "bars_08_10_08_l",
+      "kind": "bar",
+      "heights": [
+        0.08,
+        0.1,
+        0.08
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.8,
+            0.0,
+            0.04
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.04
+          ]
+        },
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        },
+        {
+          "center": [
+            0.8,
+            0.0,
+            0.04
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.04
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 10230,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031426,
+      "nearest_geom": "left_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.694823,
+      "joint_limit_margin_rad": 0.053388,
+      "torque_clipped_steps": 29,
+      "both_feet_clear_s": [
+        [
+          5.612,
+          6.604000000000001
+        ],
+        [
+          8.832,
+          9.826
+        ],
+        [
+          12.052,
+          13.044
+        ]
+      ],
+      "sha256": "2bec1ee52fadde461ff7556664bc83cb1cb1f7132674e71b25a5b590ba7a4bbf"
+    },
+    "bars_10_12_10_l": {
+      "name": "bars_10_12_10_l",
+      "kind": "bar",
+      "heights": [
+        0.1,
+        0.12,
+        0.1
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.8,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        },
+        {
+          "center": [
+            0.0,
+            0.0,
+            0.06
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.06
+          ]
+        },
+        {
+          "center": [
+            0.8,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 10230,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.03147,
+      "nearest_geom": "left_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.694542,
+      "joint_limit_margin_rad": 0.052106,
+      "torque_clipped_steps": 39,
+      "both_feet_clear_s": [
+        [
+          5.612,
+          6.606
+        ],
+        [
+          8.832,
+          9.826
+        ],
+        [
+          12.052,
+          13.046000000000001
+        ]
+      ],
+      "sha256": "745193505ef98ab123ad0246a5f2a22ed7cbbd49dc3cef493821d658ec54f78f"
+    },
+    "roof_115_100_l": {
+      "name": "roof_115_100_l",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063919,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649394,
+      "joint_limit_margin_rad": 0.042465,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086081,
+      "head_travel_m": 1.11983,
+      "head_clear_s": 8.718,
+      "sha256": "33e18cde1b84c1a1988db23ca5c3afea07abbfe3baf234330337f21541597914"
+    },
+    "roof_115_130_l": {
+      "name": "roof_115_130_l",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063919,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649394,
+      "joint_limit_margin_rad": 0.042451,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086081,
+      "head_travel_m": 1.41948,
+      "head_clear_s": 9.1,
+      "sha256": "a3b828b4d3b24ad072bfb92a03a6a2c3cf1326aa0be9ffe520ede7cf8baa2198"
+    },
+    "roof_120_130_l": {
+      "name": "roof_120_130_l",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055929,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672304,
+      "joint_limit_margin_rad": 0.07975,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144071,
+      "head_travel_m": 1.41921,
+      "head_clear_s": 9.226,
+      "sha256": "593197cf0a89deeb997eded6b51613c5b597233e9ea225dbddba9b63f1221328"
+    },
+    "roof_120_160_l": {
+      "name": "roof_120_160_l",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055929,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672304,
+      "joint_limit_margin_rad": 0.079747,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144071,
+      "head_travel_m": 1.71913,
+      "head_clear_s": 9.586,
+      "sha256": "5a6dc7ad85a389ab00a7948c8dc2de63cd4b9871ddbf843e6262898eec8ca516"
+    },
+    "roof_125_100_l": {
+      "name": "roof_125_100_l",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.0553,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695177,
+      "joint_limit_margin_rad": 0.093964,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.1947,
+      "head_travel_m": 1.11898,
+      "head_clear_s": 8.882000000000001,
+      "sha256": "6675bbf8a89915c6be873e48c280a1420e54f03698a2ee6f14fb4bfee1d05e42"
+    },
+    "roof_125_130_l": {
+      "name": "roof_125_130_l",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055301,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695177,
+      "joint_limit_margin_rad": 0.093964,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194706,
+      "head_travel_m": 1.41879,
+      "head_clear_s": 9.322,
+      "sha256": "ffd529c31e069d7175c7063443c2b0dc082bcc97f95be95a5c648dde969fe8ca"
+    },
+    "roof_125_160_l": {
+      "name": "roof_125_160_l",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055301,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695177,
+      "joint_limit_margin_rad": 0.093962,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194699,
+      "head_travel_m": 1.71941,
+      "head_clear_s": 9.734,
+      "sha256": "c6e772ff0cfc6e160adb2166bbd4ebbeec645117bb3128316223dc48d8109bc5"
+    },
+    "roof_135_130_l": {
+      "name": "roof_135_130_l",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.0,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077472,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741072,
+      "joint_limit_margin_rad": 0.093964,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272528,
+      "head_travel_m": 1.41937,
+      "head_clear_s": 9.516,
+      "sha256": "999f31977e8af6511f455fae8810569f1c678bbf57632b5b7713b5064fb03f5a"
+    },
+    "flat_l": {
+      "name": "flat_l",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.2,
+      "goal": 2.2,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 8200,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.743383,
+      "joint_limit_margin_rad": 0.093851,
+      "torque_clipped_steps": 0,
+      "sha256": "7a9dee0da65ba9aa705b170870f259536db3feed594d4f45b952cacfa91a121f"
+    },
+    "flat_fast_l": {
+      "name": "flat_fast_l",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.38,
+      "stride": 0.253,
+      "boxes": [],
+      "accepted": true,
+      "samples": 7720,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.624,
+      "min_pelvis_m": 0.742431,
+      "joint_limit_margin_rad": 0.094628,
+      "torque_clipped_steps": 0,
+      "sha256": "4ff833c895d4b436acea7f5d53e865b46452baccd706d9a69c0ade2bc94b6687"
+    },
+    "bar_04_r": {
+      "name": "bar_04_r",
+      "kind": "bar",
+      "heights": [
+        0.04
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.02
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.02
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8970,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031537,
+      "nearest_geom": "left_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.695776,
+      "joint_limit_margin_rad": 0.062389,
+      "torque_clipped_steps": 8,
+      "both_feet_clear_s": [
+        [
+          7.292,
+          8.282
+        ]
+      ],
+      "sha256": "34b6f0fe9ff6511cf79fde620bf87b66e28d4137d6b4248f744ba07d24533afc"
+    },
+    "bar_07_r": {
+      "name": "bar_07_r",
+      "kind": "bar",
+      "heights": [
+        0.07
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.035
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.035
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8970,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031552,
+      "nearest_geom": "left_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.695268,
+      "joint_limit_margin_rad": 0.064044,
+      "torque_clipped_steps": 11,
+      "both_feet_clear_s": [
+        [
+          7.292,
+          8.284
+        ]
+      ],
+      "sha256": "c62456e486a891e26c83cb0e6352178948a4e01f93e52c6008d641b3b5794d74"
+    },
+    "bar_10_r": {
+      "name": "bar_10_r",
+      "kind": "bar",
+      "heights": [
+        0.1
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8970,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031469,
+      "nearest_geom": "left_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.694818,
+      "joint_limit_margin_rad": 0.053697,
+      "torque_clipped_steps": 18,
+      "both_feet_clear_s": [
+        [
+          7.292,
+          8.286
+        ]
+      ],
+      "sha256": "a1e8bcac631235c7ca82e5dd3a880a61f3b30bc88ce583b4b2c19d573a724d0b"
+    },
+    "bar_13_r": {
+      "name": "bar_13_r",
+      "kind": "bar",
+      "heights": [
+        0.13
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.065
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.065
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8970,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031242,
+      "nearest_geom": "right_foot4_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.694985,
+      "joint_limit_margin_rad": 0.052008,
+      "torque_clipped_steps": 20,
+      "both_feet_clear_s": [
+        [
+          7.292,
+          8.286
+        ]
+      ],
+      "sha256": "c11d67090d7b54447539f383d552af36ca3ad1b25726497a912a7a4f9c056b96"
+    },
+    "bar_16_r": {
+      "name": "bar_16_r",
+      "kind": "bar",
+      "heights": [
+        0.16
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.08
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.08
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8970,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.01396,
+      "nearest_geom": "right_shin_collision",
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.693808,
+      "joint_limit_margin_rad": 0.052975,
+      "torque_clipped_steps": 12,
+      "both_feet_clear_s": [
+        [
+          7.292,
+          8.288
+        ]
+      ],
+      "sha256": "94940046335edd650a0672455a13d2092516dc3eddae04acb1d6816ff37a1aa6"
+    },
+    "bars_08_10_08_r": {
+      "name": "bars_08_10_08_r",
+      "kind": "bar",
+      "heights": [
+        0.08,
+        0.1,
+        0.08
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -1.1,
+            0.0,
+            0.04
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.04
+          ]
+        },
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        },
+        {
+          "center": [
+            0.5,
+            0.0,
+            0.04
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.04
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 10510,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031423,
+      "nearest_geom": "right_foot4_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695078,
+      "joint_limit_margin_rad": 0.054835,
+      "torque_clipped_steps": 35,
+      "both_feet_clear_s": [
+        [
+          6.604000000000001,
+          5.612
+        ],
+        [
+          9.826,
+          8.832
+        ],
+        [
+          13.044,
+          12.052
+        ]
+      ],
+      "sha256": "74e6c6e61802aaff5733db02a7fc5612e8087e08185e61c7083451076299ab58"
+    },
+    "bars_10_12_10_r": {
+      "name": "bars_10_12_10_r",
+      "kind": "bar",
+      "heights": [
+        0.1,
+        0.12,
+        0.1
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [
+        {
+          "center": [
+            -1.1,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        },
+        {
+          "center": [
+            -0.3,
+            0.0,
+            0.06
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.06
+          ]
+        },
+        {
+          "center": [
+            0.5,
+            0.0,
+            0.05
+          ],
+          "half_size": [
+            0.08,
+            1.6,
+            0.05
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 10510,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.031468,
+      "nearest_geom": "right_foot4_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.694527,
+      "joint_limit_margin_rad": 0.053718,
+      "torque_clipped_steps": 40,
+      "both_feet_clear_s": [
+        [
+          6.606,
+          5.612
+        ],
+        [
+          9.826,
+          8.832
+        ],
+        [
+          13.046000000000001,
+          12.052
+        ]
+      ],
+      "sha256": "d4627fa6b60c753f2e2e5c3dc7293d7e18a912a8c7a6b80a8e83f35214f3a900"
+    },
+    "roof_115_100_r": {
+      "name": "roof_115_100_r",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063909,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.6494,
+      "joint_limit_margin_rad": 0.040365,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086091,
+      "head_travel_m": 1.11928,
+      "head_clear_s": 8.774,
+      "sha256": "dc1ed75cfbc71ec6a79b7b36aa6491f5f6fb97107fa0f89bee82447acf153606"
+    },
+    "roof_115_130_r": {
+      "name": "roof_115_130_r",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063909,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649401,
+      "joint_limit_margin_rad": 0.040363,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086091,
+      "head_travel_m": 1.41967,
+      "head_clear_s": 9.187999999999999,
+      "sha256": "2eca7ae20668451915933d9d0f62497922106a74fed3fe5f67bb327d9231bc28"
+    },
+    "roof_120_130_r": {
+      "name": "roof_120_130_r",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055918,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672312,
+      "joint_limit_margin_rad": 0.078072,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144082,
+      "head_travel_m": 1.41854,
+      "head_clear_s": 9.288,
+      "sha256": "b6d9f2b6b351b0934765cb99961ff44e8b7fe148c1fe66eadd79bcd0f5771f5f"
+    },
+    "roof_120_160_r": {
+      "name": "roof_120_160_r",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055919,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672311,
+      "joint_limit_margin_rad": 0.077744,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144081,
+      "head_travel_m": 1.7193,
+      "head_clear_s": 9.674000000000001,
+      "sha256": "02f79b77e54b77232509822703c17d9c2460763487abf59d9355783b8c6a0efc"
+    },
+    "roof_125_100_r": {
+      "name": "roof_125_100_r",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055292,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.094326,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194712,
+      "head_travel_m": 1.11932,
+      "head_clear_s": 8.95,
+      "sha256": "8da3b69798e109981e4a51b08ed2896b485b169e3a7c3a085296320a84da49e8"
+    },
+    "roof_125_130_r": {
+      "name": "roof_125_130_r",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055292,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.094327,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194708,
+      "head_travel_m": 1.41939,
+      "head_clear_s": 9.372,
+      "sha256": "8cf4327f64f932939883e55dde3c9bcf714b8481e1e6c23bf8d8ca961f7364ca"
+    },
+    "roof_125_160_r": {
+      "name": "roof_125_160_r",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055292,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.094326,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194708,
+      "head_travel_m": 1.71902,
+      "head_clear_s": 9.802,
+      "sha256": "1b8ab15535e552b90b7b6ad0225519003402cac0c3cef34f30421276a01ee3ed"
+    },
+    "roof_135_130_r": {
+      "name": "roof_135_130_r",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077449,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.094327,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272551,
+      "head_travel_m": 1.41883,
+      "head_clear_s": 9.606,
+      "sha256": "e984c55a99ae0060420787540fabd0b230abbc3c81ad8c11729bdcaccc503763"
+    },
+    "flat_r": {
+      "name": "flat_r",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 8480,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.743382,
+      "joint_limit_margin_rad": 0.094218,
+      "torque_clipped_steps": 0,
+      "sha256": "7c867e21ad1dc3048326cafbdc4119825ba52651eda064d490abb01694c27fd5"
+    },
+    "flat_fast_r": {
+      "name": "flat_fast_r",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.38,
+      "stride": 0.253,
+      "boxes": [],
+      "accepted": true,
+      "samples": 7720,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.626,
+      "min_pelvis_m": 0.742089,
+      "joint_limit_margin_rad": 0.092399,
+      "torque_clipped_steps": 0,
+      "sha256": "08c90142d8fa4df05f0a68c39f5124a95eff8d019e7591d6532e57cc302785f8"
+    },
+    "stand": {
+      "name": "stand",
+      "kind": "stand",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": 0,
+      "goal": 0,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 2590,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 5.18,
+      "min_pelvis_m": 0.74387,
+      "joint_limit_margin_rad": 0.184807,
+      "torque_clipped_steps": 0,
+      "sha256": "be67e08353e3853e5b2209b32bb61dc4f2a662985b062b9f583ae5b22cf516f0"
+    }
+  }
+}

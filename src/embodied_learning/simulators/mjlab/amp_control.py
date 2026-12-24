@@ -36,6 +36,14 @@ AMP_DEFAULT_ACTION_SCALE: tuple[float, ...] = (
     + (0.25, 0.20, 0.25)
     + (0.18, 0.16, 0.16, 0.18, 0.12, 0.12, 0.12) * 2
 )
+AMP_V6_ACTION_SCALE = (
+    0.47,
+    0.25,
+    0.25,
+    0.49,
+    0.24,
+    0.20,
+) * 2 + AMP_DEFAULT_ACTION_SCALE[12:]
 
 
 class WholeBodyJointController:
@@ -113,6 +121,7 @@ class WholeBodyAmpActionCfg(ActionTermCfg):
     random_pd: bool = True
     random_rfi: bool = True
     rfi_amplitude_multiplier: float = 1.0
+    v6: bool = False
 
     def __post_init__(self) -> None:
         val = self.rfi_amplitude_multiplier
@@ -139,6 +148,7 @@ class WholeBodyAmpAction(ActionTerm):
             limits[:, 1],
             env.num_envs,
             env.device,
+            action_scale=AMP_V6_ACTION_SCALE if cfg.v6 else AMP_DEFAULT_ACTION_SCALE,
         )
         env.amp_controller = self.controller
         env.cat_controller = self.controller

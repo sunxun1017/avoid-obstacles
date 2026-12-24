@@ -7,6 +7,7 @@ import math
 import torch
 from torch import Tensor
 
+from embodied_learning.data.field_scenes import FieldScene
 from embodied_learning.perception.voxel_field import VoxelPotentialField
 
 GROUND_DX: tuple[float, ...] = (
@@ -80,39 +81,81 @@ def _grid_offsets(
     return torch.stack((gx, gy), dim=-1).reshape(-1, 2)
 
 
+def _box_heightmaps(
+    scene: FieldScene, device: torch.device, cutoff: float, open_ceiling: float
+) -> tuple[Tensor, Tensor]:
+    """Rasterize physical top and bottom elevations without rounding z to voxels."""
+    nx, ny = scene.shape[:2]
+    x = scene.origin[0] + torch.arange(nx, device=device) * scene.voxel_size
+    y = scene.origin[1] + torch.arange(ny, device=device) * scene.voxel_size
+    ground = torch.zeros((nx, ny), device=device)
+    ceiling = torch.full_like(ground, open_ceiling)
+    for box in scene.boxes:
+        cx, cy, cz = box.center
+        hx, hy, hz = box.half_size
+        inside = ((x[:, None] - cx).abs() <= hx + 1e-6) & (
+            (y[None, :] - cy).abs() <= hy + 1e-6
+        )
+        bottom, top = cz - hz, cz + hz
+        if bottom <= cutoff:
+            ground = torch.where(inside, ground.clamp_min(min(top, 0.65)), ground)
+        if top > cutoff:
+            ceiling = torch.where(
+                inside, ceiling.clamp_max(max(bottom, cutoff)), ceiling
+            )
+    return ground, ceiling
+
+
 class VoxelHeightmapBank:
-    """GPU-batched local ground/ceiling heightmaps derived from 3D voxels."""
+    """Use physical elevations for known boxes, or voxel estimates by default."""
 
     def __init__(
         self,
         fields: tuple[VoxelPotentialField, ...],
         *,
         device: str | torch.device = "cpu",
+        scenes: tuple[FieldScene, ...] | None = None,
         low_z_cutoff_m: float = 0.60,
         open_ceiling_m: float = 2.0,
     ) -> None:
         if not fields:
             raise ValueError("VoxelHeightmapBank requires at least one field.")
+        if scenes is not None and len(scenes) != len(fields):
+            raise ValueError("Expected exactly one scene per heightmap field.")
         self.device = torch.device(device)
         self.ground_grids: list[Tensor] = []
         self.ceil_grids: list[Tensor] = []
         self.origins_xy: list[tuple[float, float]] = []
         self.voxel_sizes: list[float] = []
 
-        for field in fields:
-            occ = field.occupied.to(device=self.device, dtype=torch.bool)
+        for i, field in enumerate(fields):
             vs = float(field.voxel_size)
             ox, oy, oz = (float(c) for c in field.origin)
+            self.origins_xy.append((ox, oy))
+            self.voxel_sizes.append(vs)
+            if scenes is not None:
+                scene = scenes[i]
+                if (
+                    scene.origin != (ox, oy, oz)
+                    or scene.shape != tuple(field.occupied.shape)
+                    or scene.voxel_size != vs
+                ):
+                    raise ValueError(f"Heightmap geometry mismatch for {scene.id}.")
+                ground_h, ceil_h = _box_heightmaps(
+                    scene, self.device, low_z_cutoff_m, open_ceiling_m
+                )
+                self.ground_grids.append(ground_h)
+                self.ceil_grids.append(ceil_h)
+                continue
+            occ = field.occupied.to(device=self.device, dtype=torch.bool)
             nz = occ.shape[2]
-            z_coords = oz + torch.arange(
-                nz, device=self.device, dtype=torch.float32
-            ) * vs
+            z_coords = (
+                oz + torch.arange(nz, device=self.device, dtype=torch.float32) * vs
+            )
             z_grid = z_coords.view(1, 1, nz).expand_as(occ)
 
             low_occ = occ & (z_grid <= low_z_cutoff_m)
-            low_vals = torch.where(
-                low_occ, z_grid, torch.full_like(z_grid, -1e6)
-            )
+            low_vals = torch.where(low_occ, z_grid, torch.full_like(z_grid, -1e6))
             has_low = low_occ.any(dim=-1)
             ground_h = torch.where(
                 has_low,
@@ -121,9 +164,7 @@ class VoxelHeightmapBank:
             )
 
             ceil_occ = occ & (z_grid > low_z_cutoff_m)
-            ceil_vals = torch.where(
-                ceil_occ, z_grid, torch.full_like(z_grid, 1e6)
-            )
+            ceil_vals = torch.where(ceil_occ, z_grid, torch.full_like(z_grid, 1e6))
             has_ceil = ceil_occ.any(dim=-1)
             ceil_h = torch.where(
                 has_ceil,
@@ -135,8 +176,6 @@ class VoxelHeightmapBank:
 
             self.ground_grids.append(ground_h.contiguous())
             self.ceil_grids.append(ceil_h.contiguous())
-            self.origins_xy.append((ox, oy))
-            self.voxel_sizes.append(vs)
 
         self.ground_offsets = _grid_offsets(GROUND_DX, GROUND_DY, self.device)
         self.ceil_offsets = _grid_offsets(CEIL_DX, CEIL_DY, self.device)

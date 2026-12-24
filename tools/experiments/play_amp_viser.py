@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import time
@@ -20,6 +21,10 @@ from embodied_learning.data.field_scenes import load_scene_manifest  # noqa: E40
 from embodied_learning.simulators.mjlab.cat_amp_env import (  # noqa: E402
     CatAmpEnv,
     CatAmpEnvOptions,
+)
+from embodied_learning.tasks.amp_evaluation import (  # noqa: E402
+    checkpoint_v6,
+    traversal_timing,
 )
 from embodied_learning.tasks.field_assets import load_field_cache  # noqa: E402
 
@@ -113,16 +118,41 @@ def main() -> None:
     folder = run / "train"
     manifest = load_scene_manifest(run / "train_scenes.json")
     names = [s.id for s in manifest.scenes]
-    scene = args.scene or next((n for n in names if n != "flat_anchor"), names[0])
+    scene = args.scene or next((s.id for s in manifest.scenes if s.boxes), names[0])
     if scene not in names:
         parser.error(f"Choose --scene from {names}")
     available = checkpoints(folder)
     current = args.checkpoint or available[-1]
+    opts: CatAmpEnvOptions | None = None
+    config = folder / "config.json"
+    expected = (
+        checkpoint_v6(json.loads(config.read_text(encoding="utf-8")))
+        if config.exists()
+        else None
+    )
 
     def load(name: str):
+        nonlocal opts
         if name not in checkpoints(folder):
             raise ValueError(f"Unknown checkpoint: {name}")
         actor, meta = load_amp_policy(folder / name, device=args.device)
+        v6 = checkpoint_v6(meta, expected=expected)
+        metadata = meta.get("extra_metadata", {})
+        if metadata.get("scene_identity", manifest.identity) != manifest.identity:
+            raise ValueError("Checkpoint and playback scene manifests differ.")
+        saved_env = metadata.get("env_options", {})
+        new_opts = CatAmpEnvOptions(
+            num_envs=1,
+            seed=args.seed,
+            v6=v6,
+            fall_pelvis_z_m=saved_env.get("fall_pelvis_z_m", 0.50) if v6 else 0.50,
+            **traversal_timing(v6),
+        )
+        if opts is not None and new_opts != opts:
+            raise ValueError(
+                "Cannot hot-swap checkpoints with different environments."
+            )
+        opts = new_opts
         print(
             f"{name}: iteration {meta['completed_iterations']}, "
             f"training commit {meta.get('git_head')}",
@@ -139,7 +169,7 @@ def main() -> None:
     bank = load_field_cache(
         run / "train_field_cache/manifest.json", manifest, device=args.device
     )
-    opts = CatAmpEnvOptions(num_envs=1, seed=args.seed)
+    assert opts is not None
     print(run, scene, asdict(opts), "kp_scale=kd_scale=1, no pushes", flush=True)
     env = CatAmpEnv(
         manifest,

@@ -186,3 +186,28 @@ def aggregate_amp_field_task_reward(
         torch.where(torch.isfinite(v), v, 0.0) * scales[k] for k, v in terms.items()
     )
     return total.clamp(-2.0, 2.0)
+
+
+def traversal_reward(
+    events: dict[str, Tensor],
+    head_sdf: Tensor,
+    pelvis_z: Tensor,
+    waist_pitch: Tensor,
+    progress: Tensor,
+    target_progress: Tensor,
+) -> Tensor:
+    """Reward safe passage and penalize crouching in open space."""
+    context = events["amp_context"]
+    open_space = (context == 0) | (context == 3)
+    crouch = ((0.70 - pelvis_z) / 0.10).clamp(0.0, 1.0)
+    bend = ((waist_pitch - 0.25) / 0.20).clamp(0.0, 1.0)
+    posture_cost = 0.20 * torch.maximum(crouch, bend) * open_space
+    headroom = (head_sdf / 0.04).clamp(0.0, 1.0)
+    advance = (progress / target_progress.clamp_min(1e-6)).clamp(-1.0, 1.0)
+    roof = events["under_roof"] * events["safe_progress"]
+    return (
+        1.5 * events["cleared_count"]
+        + 0.50 * events["entered_roof"]
+        + 0.25 * roof * advance * headroom
+        - posture_cost
+    )

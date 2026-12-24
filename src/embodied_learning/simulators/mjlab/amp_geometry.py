@@ -1,0 +1,274 @@
+"""Native contacts and scene-local clearance for forward AMP traversal."""
+
+import torch
+import warp as wp
+from torch import Tensor
+
+from embodied_learning.data.amp_phase import motion_window
+from embodied_learning.data.field_scenes import SceneManifest
+
+
+@wp.kernel(enable_backward=False)
+def _accumulate_contacts(
+    count: wp.array(dtype=int),
+    geom: wp.array(dtype=wp.vec2i),
+    frame: wp.array(dtype=wp.mat33),
+    distance: wp.array(dtype=float),
+    margin: wp.array(dtype=float),
+    world: wp.array(dtype=int),
+    kind: wp.array(dtype=int),
+    flags: wp.array(dtype=int),
+):
+    i = wp.tid()
+    if i >= count[0] or distance[i] >= margin[i]:
+        return
+    a = geom[i][0]
+    b = geom[i][1]
+    if a < 0 or b < 0:
+        return
+    # Kinds: 0 other, 1 robot, 2 foot, 3 obstacle, 4 step.
+    # Orient the normal from the obstacle towards the robot.
+    robot = kind[a]
+    box = kind[b]
+    nz = -frame[i][0, 2]
+    if robot >= 3:
+        robot = kind[b]
+        box = kind[a]
+        nz = -nz
+    if (robot == 1 or robot == 2) and box >= 3:
+        if robot == 2 and box == 4 and nz > 0.95:
+            wp.atomic_or(flags, world[i], 2)
+        else:
+            wp.atomic_or(flags, world[i], 1)
+
+
+class AmpContacts:
+    """Accumulate physical contacts across all substeps without host readbacks."""
+
+    def __init__(self, native, steps: set[str]) -> None:
+        model = native.sim.mj_model
+        kinds = []
+        for i in range(model.ngeom):
+            entity, _, name = model.geom(i).name.partition("/")
+            kind = 0
+            if entity == "robot":
+                kind = 2 if "_foot" in name and name.endswith("_collision") else 1
+            elif entity.startswith("obstacle_"):
+                kind = 4 if entity in steps else 3
+            kinds.append(kind)
+        self.data = native.sim.wp_data
+        self.device = self.data.nacon.device
+        self.kinds = wp.array(kinds, dtype=wp.int32, device=self.device)
+        self.buffer = wp.zeros(native.num_envs, dtype=wp.int32, device=self.device)
+        self.flags = wp.to_torch(self.buffer)
+
+    def sample(self) -> Tensor:
+        """Include contacts from the current physics state in this control step."""
+        c = self.data.contact
+        wp.launch(
+            _accumulate_contacts,
+            dim=c.geom.shape[0],
+            device=self.device,
+            inputs=[
+                self.data.nacon,
+                c.geom,
+                c.frame,
+                c.dist,
+                c.includemargin,
+                c.worldid,
+                self.kinds,
+                self.buffer,
+            ],
+        )
+        return self.flags & 1
+
+
+def record_substep_contacts(env) -> Tensor:
+    """Record each physics solve before the next step replaces its contact list."""
+    return env.amp_contacts.sample()
+
+
+def _box_clearance(
+    points: Tensor, radii: Tensor, boxes: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Compute sphere-to-box signed distances and nearest box outward normals."""
+    delta = points[:, :, None, :] - boxes[:, None, :, :3]
+    q = delta.abs() - boxes[:, None, :, 3:]
+    outside = q.clamp_min(0.0)
+    length = outside.norm(dim=-1)
+    inside, axis = q.max(dim=-1)
+    distance = length + inside.clamp_max(0.0) - radii[None, :, None]
+    distance = distance.masked_fill(boxes[:, None, :, 3] == 0, torch.inf)
+    sdf, nearest = distance.min(dim=-1)
+    sign = torch.where(delta >= 0, 1.0, -1.0)
+    unit = (
+        torch.where(
+            (length > 0)[..., None],
+            outside / length[..., None].clamp_min(1e-8),
+            torch.zeros_like(delta).scatter_(-1, axis[..., None], 1.0),
+        )
+        * sign
+    )
+    normal = unit.gather(2, nearest[..., None, None].expand(-1, -1, 1, 3)).squeeze(2)
+    return sdf, torch.where(sdf.isfinite()[..., None], normal, 0.0)
+
+
+class AmpGeometry:
+    """Track passage of the head sphere or both complete feet along +x."""
+
+    def __init__(self, native, manifest: SceneManifest, step_lut: Tensor) -> None:
+        device = step_lut.device
+        model = native.sim.mj_model
+        feet = [
+            model.geom(f"robot/{s}_foot{i}_collision").id
+            for s in ("left", "right")
+            for i in range(1, 8)
+        ]
+        self.head = model.geom("robot/head_collision").id
+        self.head_radius = float(model.geom_size[self.head, 0])
+        self.feet = torch.tensor(feet, device=device)
+        sizes = torch.as_tensor(
+            model.geom_size[feet], dtype=torch.float32, device=device
+        )
+        self.foot_r = sizes[:, 0]
+        self.half = sizes[:, 1]
+        self.radii = torch.cat(
+            (
+                self.foot_r.new_tensor([self.head_radius]),
+                self.foot_r.repeat_interleave(3),
+            )
+        )
+        count = max(1, max(len(s.boxes) for s in manifest.scenes))
+        boxes = torch.zeros((len(manifest.scenes), count, 6), device=device)
+        for i, scene in enumerate(manifest.scenes):
+            for j, box in enumerate(sorted(scene.boxes, key=lambda b: b.center[0])):
+                boxes[i, j] = boxes.new_tensor((*box.center, *box.half_size))
+        self.boxes = boxes
+        self.step_lut = step_lut
+        self.hit = torch.zeros(native.num_envs, dtype=torch.bool, device=device)
+        self.stepped = torch.zeros_like(self.hit)
+        self.entered = torch.zeros_like(self.hit)
+        self.cleared = torch.zeros(
+            (native.num_envs, count), dtype=torch.bool, device=device
+        )
+        self.bypassed = torch.zeros_like(self.cleared)
+
+    def reset(self, ids: Tensor) -> None:
+        """Reset only the selected episode latches."""
+        for buf in (
+            self.hit,
+            self.stepped,
+            self.entered,
+            self.cleared,
+            self.bypassed,
+        ):
+            buf[ids] = False
+
+    def _foot_ends(self, native) -> tuple[Tensor, Tensor]:
+        data = native.sim.data
+        centers = data.geom_xpos[:, self.feet] - native.scene.env_origins[:, None]
+        offset = data.geom_xmat[:, self.feet, :, 2] * self.half[None, :, None]
+        return centers, offset
+
+    def lowest_sole(self, native) -> Tensor:
+        """Return the exact lowest point of the fourteen foot capsules."""
+        p, d = self._foot_ends(native)
+        return (p[..., 2] - d[..., 2].abs() - self.foot_r).amin(dim=1)
+
+    def measure(self, native, scene_ids: Tensor) -> dict[str, Tensor]:
+        """Measure the physical head sphere and foot capsule ends and midpoints."""
+        head = native.sim.data.geom_xpos[:, self.head] - native.scene.env_origins
+        p, d = self._foot_ends(native)
+        points = torch.stack((p - d, p, p + d), dim=2).flatten(1, 2)
+        boxes = self.boxes[scene_ids]
+        sdf, normals = _box_clearance(
+            torch.cat((head[:, None], points), dim=1), self.radii, boxes
+        )
+        foot_sdf, idx = sdf[:, 1:].reshape(-1, 2, 21).min(dim=-1)
+        foot_grad = (
+            normals[:, 1:]
+            .reshape(-1, 2, 21, 3)
+            .gather(2, idx[..., None, None].expand(-1, -1, 1, 3))
+            .squeeze(2)
+        )
+        return dict(
+            head_top_z=head[:, 2] + self.head_radius,
+            head_sdf=sdf[:, 0],
+            head_grad=normals[:, 0],
+            feet_sdf=foot_sdf,
+            feet_grad=foot_grad,
+            heads=head[:, :2],
+            foot_min=(
+                p[:, :, :2] - d[:, :, :2].abs() - self.foot_r[None, :, None]
+            ).amin(dim=1),
+            foot_max=(
+                p[:, :, :2] + d[:, :, :2].abs() + self.foot_r[None, :, None]
+            ).amax(dim=1),
+        )
+
+    def advance(
+        self,
+        aux: dict[str, Tensor],
+        scene_ids: Tensor,
+        collision: Tensor,
+        step_top: Tensor,
+        fall: Tensor,
+    ) -> dict[str, Tensor]:
+        """Emit each safe milestone once and select the local motion context."""
+        boxes = self.boxes[scene_ids]
+        valid = boxes[..., 3] > 0
+        lo, hi = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
+        roof = (lo[..., 2] > 0.60) & valid
+        step = self.step_lut[scene_ids]
+        rear = torch.where(
+            roof, aux["heads"][:, 0:1] - self.head_radius, aux["foot_min"][:, 0:1]
+        )
+        front = torch.where(
+            roof, aux["heads"][:, 0:1] + self.head_radius, aux["foot_max"][:, 0:1]
+        )
+        left = torch.where(
+            roof, aux["heads"][:, 1:2] - self.head_radius, aux["foot_min"][:, 1:2]
+        )
+        right = torch.where(
+            roof, aux["heads"][:, 1:2] + self.head_radius, aux["foot_max"][:, 1:2]
+        )
+        aligned = (left >= lo[..., 1]) & (right <= hi[..., 1])
+        overlap = (front >= lo[..., 0]) & (rear <= hi[..., 0]) & valid
+        # During partial overlap a sphere may safely round the front corner.
+        # Its top must be below the ceiling once its center is under the box.
+        head_x = aux["heads"][:, 0:1]
+        overhead = roof & (head_x >= lo[..., 0]) & (head_x <= hi[..., 0])
+        self.bypassed |= (overlap & ~aligned) | (
+            overhead & (aux["head_top_z"][:, None] > lo[..., 2])
+        )
+        self.hit |= collision
+        self.stepped |= step_top
+        safe = ~(self.hit | fall | self.bypassed.any(dim=1))
+        inside = (
+            roof & overlap & aligned & (rear >= lo[..., 0]) & (front <= hi[..., 0])
+        ).any(dim=1)
+        entered = inside & safe & ~self.entered
+        self.entered |= entered
+        passed = (rear > hi[..., 0]) & valid & safe[:, None]
+        passed &= (~roof | self.entered[:, None]) & (~step | self.stepped)[:, None]
+        fresh = passed & ~self.cleared
+        self.cleared |= passed
+        roof_style, low_style = motion_window(
+            aux["root_xy"][:, 0:1], rear, front, lo[..., 0], hi[..., 0], lo[..., 2]
+        )
+        nearby = aligned & valid
+        context = torch.where(
+            (nearby & roof_style).any(dim=1),
+            1,
+            torch.where((nearby & low_style).any(dim=1), torch.where(step, 4, 2), 0),
+        )
+        context = torch.where(aux["move_weight"] < 0.5, 3, context)
+        return dict(
+            amp_context=context.long(),
+            entered_roof=entered,
+            under_roof=(overlap & aligned & roof).any(dim=1),
+            cleared_first_obstacle=fresh[:, 0].clone(),
+            cleared_obstacle=fresh.any(dim=1) & (self.cleared | ~valid).all(dim=1),
+            cleared_count=fresh.sum(dim=1),
+            safe_progress=safe,
+        )

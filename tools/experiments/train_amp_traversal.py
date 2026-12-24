@@ -1,4 +1,4 @@
-"""Phase 1.5 smoke and Phase 2 low-roof + low-hurdle 29-DoF AMP training script."""
+"""Train or evaluate 29-DoF AMP policies with legacy or paired v6 scenes."""
 
 # ruff: noqa: E402
 from __future__ import annotations
@@ -23,13 +23,22 @@ from embodied_learning.algorithms.amp_ppo import (
     load_amp_policy,
     train_amp_ppo,
 )
-from embodied_learning.data.amp_motion_bank import AmpMotionBank
-from embodied_learning.data.field_scenes import load_scene_manifest
+from embodied_learning.data.amp_motion_bank import AmpMotionBank, manifest_sha256
+from embodied_learning.data.field_scenes import SceneManifest, load_scene_manifest
 from embodied_learning.simulators.mjlab.cat_amp_env import (
     CatAmpEnv,
     CatAmpEnvOptions,
 )
-from embodied_learning.tasks.field_assets import load_field_cache, prepare_fields
+from embodied_learning.tasks.amp_evaluation import (
+    TraversalEvents,
+    checkpoint_v6,
+    traversal_timing,
+)
+from embodied_learning.tasks.field_assets import (
+    FieldBank,
+    load_field_cache,
+    prepare_fields,
+)
 
 
 def _git_head() -> str:
@@ -83,12 +92,82 @@ def _step_scene(scene_id: str, height: float) -> dict:
     return _scene_record(scene_id, [_box(0.0, 0.0, 0.0, 1.00, 3.20, height)])
 
 
-def build_phase2_manifest(
-    output_path: Path, split: str, specialist: str = "all"
-) -> Path:
-    """Write strictly separated train/blind scene manifests by specialist."""
-    flat = _scene_record("flat_anchor", [])
+def _v6_scenes(split: str, specialist: str, include_steps: bool) -> list[dict]:
+    """Vary approach, exit and obstacle geometry independently of flat controls."""
+    # All geometries in a split use the same Cartesian product of starts and
+    # goals. Reset samples those independently. Dev and blind share no layouts.
     if split == "train":
+        starts, goals = (-2.55, -2.35, -2.30, -2.10), (2.10, 2.45)
+        centers = (-0.30, 0.30)
+        roofs = (
+            (115, 1.0),
+            (120, 1.30),
+            (125, 1.60),
+            (135, 1.30),
+            (120, 1.60),
+            (125, 1.0),
+        )
+        bars = (4, 7, 10, 13, 16)
+        triple = (8, 10, 8)
+        spacing = 0.80
+    elif split == "dev":
+        starts = (-2.45, -2.25, -2.15, -2.00)
+        goals = (2.05, 2.20, 2.35, 2.55)
+        centers = (-0.20, 0.25)
+        roofs = ((117, 1.10), (123, 1.45), (132, 1.25))
+        bars, triple, spacing = (6, 11, 14), (9, 11, 9), 0.75
+    elif split == "blind":
+        starts = (-2.50, -2.40, -2.20, -2.05)
+        goals = (2.00, 2.15, 2.30, 2.50)
+        centers = (-0.15, 0.10)
+        roofs = ((118, 1.20), (122, 1.50), (130, 1.40))
+        bars, triple, spacing = (5, 12, 15), (11, 12, 11), 0.85
+    else:
+        raise ValueError(f"Unknown split: {split}")
+    scenes = [_scene_record(f"{split}_flat_anchor", [])]
+    for index, x in enumerate(centers):
+        prefix = f"{split}_{index}"
+        if specialist in ("roof", "all"):
+            for h, length in roofs:
+                name = f"{prefix}_roof_{h}_{round(100 * length)}"
+                box = _box(x, 0.0, h / 100, length, 3.20, 0.20)
+                scenes.append(_scene_record(name, [box]))
+        if specialist in ("hurdle_step", "all"):
+            for h in bars:
+                box = _box(x, 0.0, 0.0, 0.16, 3.20, h / 100)
+                scenes.append(_scene_record(f"{prefix}_bar_{h:02}", [box]))
+            boxes = [
+                _box(x + (i - 1) * spacing, 0.0, 0.0, 0.16, 3.20, h / 100)
+                for i, h in enumerate(triple)
+            ]
+            scenes.append(_scene_record(f"{prefix}_bars3", boxes))
+            if include_steps:
+                for h in bars[1:]:
+                    box = _box(x, 0.0, 0.0, 1.0, 3.20, h / 100)
+                    scenes.append(_scene_record(f"{prefix}_step_{h:02}", [box]))
+    for scene in scenes:
+        scene["starts"] = [[x, 0.0, 0.8] for x in starts]
+        scene["goals"] = [[x, 0.0, 0.8] for x in goals]
+    return scenes
+
+
+def build_phase2_manifest(
+    output_path: Path,
+    split: str,
+    specialist: str = "all",
+    *,
+    v6: bool = False,
+    include_steps: bool = False,
+) -> Path:
+    """Write paired train/dev/blind scenes or the original legacy layouts."""
+    if specialist not in ("all", "hurdle_step", "roof"):
+        raise ValueError(f"Unknown specialist: {specialist}")
+    if include_steps and (not v6 or specialist == "roof"):
+        raise ValueError("--include-steps applies to v6 hurdle_step or all.")
+    flat = _scene_record("flat_anchor", [])
+    if v6:
+        scenes = _v6_scenes(split, specialist, include_steps)
+    elif split == "train":
         if specialist == "roof":
             scenes = [
                 flat,
@@ -152,6 +231,12 @@ def build_phase2_manifest(
 
     payload = {"scenes": scenes}
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.exists():
+        if json.loads(output_path.read_text(encoding="utf-8")) != payload:
+            raise ValueError(
+                f"Scene layout changed. Use a new directory: {output_path}"
+            )
+        return output_path
     output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return output_path
 
@@ -164,46 +249,63 @@ def evaluate_policy(
     num_episodes_per_scene: int = 16,
     device: str = "cuda:0",
     seed: int = 20261217,
+    v6: bool | None = None,
 ) -> dict:
     """Evaluate a trained 29-DoF AMP policy under nominal physics conditions."""
+    if num_episodes_per_scene < 1:
+        raise ValueError("Expected at least one evaluation episode per scene.")
+    ac, ckpt = load_amp_policy(checkpoint, device=device)
+    v6 = checkpoint_v6(ckpt, expected=v6)
+    saved_env = ckpt.get("extra_metadata", {}).get("env_options", {})
     manifest = load_scene_manifest(manifest_path)
     cache_manifest = prepare_fields(manifest, field_cache_dir)
     bank = load_field_cache(cache_manifest.path, manifest, device=device)
-    ac, ckpt = load_amp_policy(checkpoint, device=device)
 
     results: dict[str, dict] = {}
+    paired_x = None
     for scene_id, scene in enumerate(manifest.scenes):
         opts = CatAmpEnvOptions(
+            v6=v6,
+            balanced_starts=v6,
+            terminate_on_collision=False,
             num_envs=num_episodes_per_scene,
-            seed=seed + scene_id,
-            episode_length_s=16.0,
+            seed=seed if v6 else seed + scene_id,
+            **traversal_timing(v6),
             stand_hold_steps=150,
-            fall_pelvis_z_m=0.50,
+            fall_pelvis_z_m=saved_env.get("fall_pelvis_z_m", 0.50) if v6 else 0.50,
             random_pd=False,
             random_rfi=False,
             rfi_amplitude_multiplier=0.0,
             noise_level=0.0,
         )
-        env = CatAmpEnv(
-            manifest, bank, allowed_scenes=(scene_id,), options=opts, device=device
-        )
+        # V6 uses one layout per evaluation batch. Build and query only that
+        # layout's fields and contact geometry, keeping legacy worlds unchanged.
+        if v6:
+            local = SceneManifest((scene,))
+            fields = FieldBank((bank.fields[scene_id],), local.identity, (scene.id,))
+            env = CatAmpEnv(local, fields, options=opts, device=device)
+        else:
+            env = CatAmpEnv(
+                manifest,
+                bank,
+                allowed_scenes=(scene_id,),
+                options=opts,
+                device=device,
+            )
         try:
             obs = env.reset()
             x0 = (
                 env.robot.data.root_link_pos_w[:, 0]
                 - env.native.scene.env_origins[:, 0]
             ).clone()
+            events = TraversalEvents(x0, flat=not scene.boxes)
+            if v6:
+                actual_x = torch.stack((x0, env.state.goals[:, 0]), dim=-1)
+                if paired_x is not None and not torch.equal(paired_x, actual_x):
+                    raise RuntimeError("Paired v6 starts and goals do not match.")
+                paired_x = actual_x
+            obstacle_x = scene.boxes[0].center[0] if v6 and scene.boxes else 0.0
             max_x = x0.clone()
-            done_ever = torch.zeros(
-                num_episodes_per_scene, dtype=torch.bool, device=device
-            )
-            reached_once = torch.zeros_like(done_ever)
-            settled_stand_2s = torch.zeros_like(done_ever)
-            consec_strict = torch.zeros(
-                num_episodes_per_scene, dtype=torch.int64, device=device
-            )
-            collided = torch.zeros_like(done_ever)
-            fell = torch.zeros_like(done_ever)
             min_head_z = torch.full((num_episodes_per_scene,), 9.9, device=device)
             max_foot_z = torch.zeros(num_episodes_per_scene, device=device)
             max_abs_y = torch.zeros(num_episodes_per_scene, device=device)
@@ -215,39 +317,29 @@ def evaluate_policy(
             for _ in range(env.max_steps):
                 act = ac.act_deterministic(obs)
                 obs, _, dones, infos = env.step(act)
-                active = ~done_ever
-                if active.any():
-                    fq = env.robot.data.body_link_quat_w[active][
-                        :, env.foot_body_ids
-                    ]
+                active = ~events.done
+                live = active & ~dones
+                if live.any():
+                    fq = env.robot.data.body_link_quat_w[live][:, env.foot_body_ids]
                     fw, fx, fy, fz = fq.unbind(-1)
                     sinp = (2.0 * (fw * fy - fz * fx)).clamp(-1.0, 1.0)
                     foot_pitch_samples.append(
                         torch.rad2deg(torch.asin(sinp).abs()).reshape(-1)
                     )
-                xy_now = (
-                    env.robot.data.root_link_pos_w[:, :2]
-                    - env.native.scene.env_origins[:, :2]
-                )
+                xy_now = infos["root_xy"]
                 x_now = xy_now[:, 0]
                 y_now = xy_now[:, 1]
                 max_x = torch.where(active, torch.maximum(max_x, x_now), max_x)
                 max_abs_y = torch.where(
                     active, torch.maximum(max_abs_y, y_now.abs()), max_abs_y
                 )
-                crossing = active & (x_now.abs() < 0.15) & torch.isnan(y_at_obs)
-                y_at_obs = torch.where(crossing, y_now.abs(), y_at_obs)
-                collided |= active & infos["obstacle_collision"]
-                fell |= active & infos["fall"]
-                reached_once |= active & infos["reached_goal_once"]
-                consec_strict = torch.where(
-                    active & infos["strict_settled_now"],
-                    consec_strict + 1,
-                    torch.where(
-                        active, torch.zeros_like(consec_strict), consec_strict
-                    ),
+                crossing = (
+                    active
+                    & ((x_now - obstacle_x).abs() < 0.15)
+                    & torch.isnan(y_at_obs)
                 )
-                settled_stand_2s |= active & (consec_strict >= 100)
+                y_at_obs = torch.where(crossing, y_now.abs(), y_at_obs)
+                events.update(infos, dones)
                 min_head_z = torch.where(
                     active, torch.minimum(min_head_z, infos["head_z"]), min_head_z
                 )
@@ -256,11 +348,9 @@ def evaluate_policy(
                     torch.maximum(max_foot_z, infos["feet_z"].amax(dim=-1)),
                     max_foot_z,
                 )
-                done_ever |= dones
-                if done_ever.all():
+                if events.done.all():
                     break
 
-            safe_success = settled_stand_2s & (~collided) & (~fell)
             foot_pitch_med = (
                 float(torch.cat(foot_pitch_samples).median().item())
                 if foot_pitch_samples
@@ -274,11 +364,7 @@ def evaluate_policy(
             )
             results[scene.id] = {
                 "n": num_episodes_per_scene,
-                "safe_success": int(safe_success.sum().item()),
-                "reached_goal_once": int(reached_once.sum().item()),
-                "settled_stand": int(settled_stand_2s.sum().item()),
-                "collision": int(collided.sum().item()),
-                "fall": int(fell.sum().item()),
+                **events.summary(require_clear=v6),
                 "forward_dx_median": float((max_x - x0).median().item()),
                 "max_abs_y_median": float(max_abs_y.median().item()),
                 "y_at_obstacle": y_at_obs_med,
@@ -292,22 +378,101 @@ def evaluate_policy(
     return {
         "checkpoint": str(checkpoint),
         "git_head": ckpt.get("git_head", ""),
+        "v6": v6,
+        "scene_identity": manifest.identity,
+        "seed": seed,
+        "paired_start_goal_x": paired_x.tolist() if paired_x is not None else None,
         "nominal_conditions": {
             "noise_level": 0.0,
             "random_pd": False,
             "random_rfi": False,
+            "kp_scale": 1.0,
+            "kd_scale": 1.0,
+            "external_pushes": False,
+            "rsi_prob": 0.0,
+            "balanced_starts": v6,
+            "terminate_on_collision": False,
+            **traversal_timing(v6),
+            "fall_pelvis_z_m": opts.fall_pelvis_z_m,
         },
         "scenes": results,
     }
 
 
+def _training_version(path: Path, requested: bool | None) -> bool:
+    clips = json.loads(path.read_text(encoding="utf-8"))["clips"]
+    sources = {clip.get("source") for clip in clips}
+    v6 = "g1_scene_v6" in sources if requested is None else requested
+    if v6 and sources != {"g1_scene_v6"}:
+        raise ValueError("V6 requires exclusively g1_scene_v6 motion clips.")
+    return v6
+
+
+def _collision_termination(
+    v6: bool, override: bool | None, resume_meta: dict
+) -> bool:
+    if override is not None:
+        return override
+    saved = resume_meta.get("env_options", {})
+    return saved.get(
+        "terminate_on_collision", resume_meta.get("terminate_on_collision", v6)
+    )
+
+
+def _rollout_and_capacity(v6: bool, num_envs: int) -> tuple[int, int]:
+    """Retain at least one v6 rollout even if every transition is valid."""
+    steps = 64 if v6 else 32
+    return steps, max(200_000, num_envs * steps) if v6 else 200_000
+
+
+def _check_v6_bank(
+    bank: AmpMotionBank, specialist: str, include_steps: bool
+) -> None:
+    required = {0, 3}
+    if specialist != "roof":
+        required.add(2)
+    if specialist != "hurdle_step":
+        required.add(1)
+    missing = required.difference(bank.available_contexts)
+    if missing:
+        raise ValueError(f"Missing v6 expert contexts: {sorted(missing)}")
+    if not bank.num_valid_rsi:
+        raise ValueError("No valid locomotion RSI frames in the v6 motion bank.")
+    if include_steps and 4 not in bank.available_contexts:
+        print("No step demonstrations. Step contexts will use locomotion.")
+
+
+def _check_resume(
+    path: Path, v6: bool, motion_path: Path, specialist: str, include_steps: bool
+) -> dict:
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    checkpoint_v6(ckpt, expected=v6)
+    meta = ckpt.get("extra_metadata", {})
+    if (
+        meta.get("specialist", specialist) != specialist
+        or meta.get("include_steps", False) != include_steps
+        or ckpt.get("manifest_digest") != manifest_sha256(motion_path)
+    ):
+        raise ValueError("Resume requires the original specialist, scenes and bank.")
+    return meta
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("smoke", "train", "eval"), required=True)
+    parser.add_argument("--specialist", choices=("all", "roof", "hurdle_step"))
+    parser.add_argument("--motion-manifest", type=Path)
     parser.add_argument(
-        "--specialist", choices=("all", "roof", "hurdle_step"), default="all"
+        "--v6",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Infer version from the motion bank or evaluation checkpoint.",
     )
-    parser.add_argument("--motion-manifest", type=Path, required=True)
+    parser.add_argument(
+        "--include-steps", action="store_true", help="Add step platforms to v6."
+    )
+    parser.add_argument("--eval-split", choices=("dev", "blind"))
+    parser.add_argument("--episodes-per-scene", type=int, default=16)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--num-envs", type=int, default=256)
@@ -316,8 +481,13 @@ def main() -> None:
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--init-from", type=Path, default=None)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
-    parser.add_argument("--terminate-on-collision", action="store_true")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--terminate-on-collision",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Training only. Defaults to on for v6, off for v5, saved on resume.",
+    )
+    parser.add_argument("--seed", type=int)
     parser.add_argument("--no-tensorboard", action="store_true")
     args = parser.parse_args()
 
@@ -327,40 +497,86 @@ def main() -> None:
     if args.mode == "eval":
         if args.checkpoint is None:
             raise ValueError("--checkpoint is required in eval mode.")
-        blind_manifest = build_phase2_manifest(
-            out / "blind_scenes.json", "blind", specialist=args.specialist
+        ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+        v6 = checkpoint_v6(ckpt, expected=args.v6)
+        meta = ckpt.get("extra_metadata", {})
+        split = args.eval_split or ("dev" if v6 else "blind")
+        if not v6 and split == "dev":
+            raise ValueError("Legacy scenes have only a blind evaluation split.")
+        specialist = args.specialist or (
+            meta.get("specialist", "all") if v6 else "all"
+        )
+        eval_manifest = build_phase2_manifest(
+            out / f"{split}_scenes.json",
+            split,
+            specialist=specialist,
+            v6=v6,
+            include_steps=args.include_steps
+            or (specialist != "roof" and meta.get("include_steps", False)),
         )
         summary = evaluate_policy(
             args.checkpoint,
-            blind_manifest,
-            out / "blind_field_cache",
+            eval_manifest,
+            out / f"{split}_field_cache",
             device=args.device,
+            seed=20261217 if args.seed is None else args.seed,
+            num_episodes_per_scene=args.episodes_per_scene,
+            v6=v6,
         )
-        (out / "eval_blind.json").write_text(
+        summary["split"] = split
+        (out / f"eval_{split}.json").write_text(
             json.dumps(summary, indent=2) + "\n", encoding="utf-8"
         )
         print(json.dumps(summary, indent=2))
         return
 
+    if args.motion_manifest is None:
+        parser.error("--motion-manifest is required for training.")
+    if args.resume and args.init_from:
+        parser.error("Choose either --resume or --init-from.")
+    args.specialist = args.specialist or "all"
+    args.seed = 42 if args.seed is None else args.seed
+    v6 = _training_version(args.motion_manifest, args.v6)
+    if args.init_from:
+        checkpoint_v6(
+            torch.load(args.init_from, map_location="cpu", weights_only=True),
+            expected=v6,
+        )
+    resume_meta = (
+        _check_resume(
+            args.resume,
+            v6,
+            args.motion_manifest,
+            args.specialist,
+            args.include_steps,
+        )
+        if args.resume
+        else {}
+    )
+    terminate_on_collision = _collision_termination(
+        v6, args.terminate_on_collision, resume_meta
+    )
+    rollout_steps, replay_capacity = _rollout_and_capacity(v6, args.num_envs)
     train_manifest_path = build_phase2_manifest(
-        out / "train_scenes.json", "train", specialist=args.specialist
+        out / "train_scenes.json",
+        "train",
+        specialist=args.specialist,
+        v6=v6,
+        include_steps=args.include_steps,
     )
     manifest = load_scene_manifest(train_manifest_path)
-    cache_dir = out / "train_field_cache"
-    cache_manifest = prepare_fields(manifest, cache_dir)
-    bank = load_field_cache(cache_manifest.path, manifest, device=args.device)
+    if resume_meta.get("scene_identity", manifest.identity) != manifest.identity:
+        raise ValueError("Resume scene identity mismatch.")
     exclude_prefixes: tuple[str, ...] = ()
-    if args.specialist == "roof":
+    if v6:
+        cat_weights = None
+        style_w, task_w = 0.50, 0.50
+    elif args.specialist == "roof":
         cat_weights = {"locomotion": 0.57, "overhead": 0.35, "stand": 0.08}
-        rsi_weights: tuple[tuple[str, float], ...] = (
-            ("locomotion", 0.65),
-            ("overhead", 0.35),
-        )
         style_w, task_w = 0.65, 0.35
     elif args.specialist == "hurdle_step":
         exclude_prefixes = ("jumps",)
         cat_weights = {"locomotion": 0.57, "low_obstacle": 0.35, "stand": 0.08}
-        rsi_weights = (("locomotion", 0.65), ("low_obstacle", 0.35))
         style_w, task_w = 0.65, 0.35
     else:
         cat_weights = {
@@ -369,11 +585,6 @@ def main() -> None:
             "overhead": 0.15,
             "dodge": 0.10,
         }
-        rsi_weights = (
-            ("locomotion", 0.45),
-            ("low_obstacle", 0.35),
-            ("overhead", 0.20),
-        )
         style_w, task_w = 0.65, 0.35
 
     motion_bank = AmpMotionBank.from_manifest(
@@ -381,36 +592,55 @@ def main() -> None:
         device=args.device,
         exclude_clip_prefixes=exclude_prefixes,
     )
+    if v6:
+        _check_v6_bank(motion_bank, args.specialist, args.include_steps)
+    cache_manifest = prepare_fields(manifest, out / "train_field_cache")
+    bank = load_field_cache(cache_manifest.path, manifest, device=args.device)
 
     iters = 30 if args.mode == "smoke" else args.iterations
     save_int = 15 if args.mode == "smoke" else 50
     fall_pelvis_z = 0.55 if args.specialist == "hurdle_step" else 0.50
     opts = CatAmpEnvOptions(
+        v6=v6,
         num_envs=args.num_envs,
         seed=args.seed,
-        episode_length_s=16.0,
+        **traversal_timing(v6),
         stand_hold_steps=150,
         fall_pelvis_z_m=fall_pelvis_z,
-        terminate_on_collision=args.terminate_on_collision,
+        terminate_on_collision=terminate_on_collision,
         random_pd=False,
         random_rfi=False,
         rfi_amplitude_multiplier=0.0,
         noise_level=0.0,
         rsi_prob=0.5,
-        rsi_category_weights=rsi_weights,
+        rsi_category_weights=(("locomotion", 1.0),),
     )
+    # Reset draws uniformly from this list. Give flat counterexamples about 1/4 of
+    # initializations without duplicating identical potential fields on GPU.
+    allowed = None
+    if v6:
+        n = len(manifest.scenes)
+        allowed = (0,) * ((n + 1) // 3) + tuple(range(1, n))
+    print("AMP training", vars(opts), "kp_scale=kd_scale=1, no pushes", flush=True)
     env = CatAmpEnv(
-        manifest, bank, options=opts, motion_bank=motion_bank, device=args.device
+        manifest,
+        bank,
+        options=opts,
+        motion_bank=motion_bank,
+        device=args.device,
+        allowed_scenes=allowed,
     )
     cfg = AmpPpoConfig(
         iterations=iters,
-        rollout_steps=32,
+        rollout_steps=rollout_steps,
         epochs=5,
         mini_batches=8,
         learning_rate=args.learning_rate,
         save_interval=save_int,
         seed=args.seed,
         amp=AmpConfig(
+            contextual=v6,
+            replay_buffer_size=replay_capacity,
             style_reward_weight=style_w,
             task_reward_weight=task_w,
             discriminator_lr=5e-5,
@@ -444,8 +674,14 @@ def main() -> None:
             extra_metadata={
                 "mode": args.mode,
                 "specialist": args.specialist,
+                "scene_identity": manifest.identity,
+                "include_steps": args.include_steps,
+                "allowed_scenes": allowed,
+                "kp_scale": 1.0,
+                "kd_scale": 1.0,
+                "external_pushes": False,
                 "init_from": str(args.init_from) if args.init_from else None,
-                "terminate_on_collision": args.terminate_on_collision,
+                "terminate_on_collision": terminate_on_collision,
                 "env_options": vars(opts),
             },
         )

@@ -13,6 +13,7 @@ import torch
 from torch import Tensor, nn
 
 from embodied_learning.data.amp_features import AMP_FRAME_DIM
+from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class AmpConfig:
     disc_hidden_dims: tuple[int, ...] = (1024, 512)
     input_noise_std: float = 0.0
     category_weights: dict[str, float] | None = None
+    contextual: bool = False
 
     def __post_init__(self) -> None:
         if self.frame_dim < 1:
@@ -109,11 +111,15 @@ class AmpReplayBuffer:
         self.s_next = torch.zeros(
             (capacity, frame_dim), dtype=torch.float32, device=self.device
         )
+        self.context = torch.zeros(capacity, dtype=torch.long, device=self.device)
+        self._sample_weights: Tensor | None = None
         self.size = 0
         self.cursor = 0
 
     @torch.no_grad()
-    def insert(self, s_t: Tensor, s_next: Tensor) -> None:
+    def insert(
+        self, s_t: Tensor, s_next: Tensor, context: Tensor | None = None
+    ) -> None:
         flat_t = s_t.reshape(-1, self.frame_dim).to(
             device=self.device, dtype=torch.float32
         )
@@ -121,11 +127,20 @@ class AmpReplayBuffer:
             device=self.device, dtype=torch.float32
         )
         n = flat_t.shape[0]
+        if len(flat_n) != n or (context is not None and context.shape != (n,)):
+            raise ValueError("Expected aligned AMP transition and context batches.")
         if n == 0:
             return
+        self._sample_weights = None
+        labels = (
+            torch.zeros(n, dtype=torch.long, device=self.device)
+            if context is None
+            else context
+        )
         if n >= self.capacity:
             self.s_t.copy_(flat_t[-self.capacity :])
             self.s_next.copy_(flat_n[-self.capacity :])
+            self.context.copy_(labels[-self.capacity :])
             self.size = self.capacity
             self.cursor = 0
             return
@@ -133,13 +148,16 @@ class AmpReplayBuffer:
         if end <= self.capacity:
             self.s_t[self.cursor : end].copy_(flat_t)
             self.s_next[self.cursor : end].copy_(flat_n)
+            self.context[self.cursor : end].copy_(labels)
         else:
             first = self.capacity - self.cursor
             self.s_t[self.cursor :].copy_(flat_t[:first])
             self.s_next[self.cursor :].copy_(flat_n[:first])
+            self.context[self.cursor :].copy_(labels[:first])
             rem = n - first
             self.s_t[:rem].copy_(flat_t[first:])
             self.s_next[:rem].copy_(flat_n[first:])
+            self.context[:rem].copy_(labels[first:])
         self.cursor = end % self.capacity
         self.size = min(self.capacity, self.size + n)
 
@@ -148,6 +166,17 @@ class AmpReplayBuffer:
             raise RuntimeError("Cannot sample from an empty AmpReplayBuffer.")
         idx = torch.randint(0, self.size, (batch_size,), device=self.device)
         return self.s_t[idx], self.s_next[idx]
+
+    def sample_with_context(self, batch_size: int) -> tuple[Tensor, Tensor, Tensor]:
+        """Give each observed context equal probability, including rare obstacles."""
+        if self.size == 0:
+            raise RuntimeError("Cannot sample from an empty AmpReplayBuffer.")
+        labels = self.context[: self.size]
+        if self._sample_weights is None:
+            counts = torch.bincount(labels)
+            self._sample_weights = counts[labels].float().reciprocal()
+        idx = torch.multinomial(self._sample_weights, batch_size, replacement=True)
+        return self.s_t[idx], self.s_next[idx], labels[idx]
 
 
 class AmpDiscriminator(nn.Module):
@@ -165,7 +194,9 @@ class AmpDiscriminator(nn.Module):
             layers.append(nn.ELU())
             in_dim = hidden
         self.trunk = nn.Sequential(*layers)
-        self.head = nn.Linear(in_dim, 1)
+        self.head = nn.Linear(
+            in_dim, len(AMP_CONTEXT_NAMES) if config.contextual else 1
+        )
         nn.init.uniform_(self.head.weight, -0.05, 0.05)
         nn.init.zeros_(self.head.bias)
 
@@ -174,14 +205,28 @@ class AmpDiscriminator(nn.Module):
         z_next = self.normalizer.normalize(s_next)
         return torch.cat([z_t, z_next], dim=-1)
 
-    def forward(self, s_t: Tensor, s_next: Tensor) -> Tensor:
+    def _score(self, encoded: Tensor, context: Tensor | None) -> Tensor:
+        logits = self.head(self.trunk(encoded))
+        if not self.config.contextual:
+            return logits
+        if context is None or context.shape != logits.shape[:-1]:
+            raise ValueError(
+                "A matching AMP context is required for each transition."
+            )
+        return logits.gather(-1, context.unsqueeze(-1))
+
+    def forward(
+        self, s_t: Tensor, s_next: Tensor, context: Tensor | None = None
+    ) -> Tensor:
         """Return raw discriminator logits [B, 1]."""
-        return self.head(self.trunk(self._encode(s_t, s_next)))
+        return self._score(self._encode(s_t, s_next), context)
 
     @torch.no_grad()
-    def predict_style_reward(self, s_t: Tensor, s_next: Tensor) -> Tensor:
+    def predict_style_reward(
+        self, s_t: Tensor, s_next: Tensor, context: Tensor | None = None
+    ) -> Tensor:
         """Bounded style reward in [0, 1]: max(0, 1 - 0.25 * (D - 1)^2)."""
-        logits = self.forward(s_t, s_next).squeeze(-1)
+        logits = self.forward(s_t, s_next, context).squeeze(-1)
         return torch.clamp(1.0 - 0.25 * (logits - 1.0).square(), min=0.0)
 
     def combine_rewards(self, task_reward: Tensor, style_reward: Tensor) -> Tensor:
@@ -198,6 +243,7 @@ class AmpDiscriminator(nn.Module):
         policy_s_next: Tensor,
         expert_s_t: Tensor,
         expert_s_next: Tensor,
+        context: Tensor | None = None,
     ) -> tuple[Tensor, dict[str, float]]:
         """Compute LS-GAN AMP loss + expert gradient penalty + logit reg."""
         policy_in = self._encode(policy_s_t, policy_s_next)
@@ -211,8 +257,8 @@ class AmpDiscriminator(nn.Module):
             )
         expert_in = expert_in.requires_grad_(True)
 
-        policy_logits = self.head(self.trunk(policy_in))
-        expert_logits = self.head(self.trunk(expert_in))
+        policy_logits = self._score(policy_in, context)
+        expert_logits = self._score(expert_in, context)
 
         expert_loss = (expert_logits - 1.0).square().mean()
         policy_loss = (policy_logits + 1.0).square().mean()
@@ -226,7 +272,7 @@ class AmpDiscriminator(nn.Module):
             only_inputs=True,
         )[0]
         grad_pen = 0.5 * grad.square().sum(dim=-1).mean()
-        logit_reg = self.head.weight.square().sum()
+        logit_reg = self.head.weight.square().sum(dim=-1).mean()
 
         total_loss = (
             amp_loss

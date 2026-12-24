@@ -20,7 +20,7 @@ from embodied_learning.algorithms.amp import (
     AmpReplayBuffer,
     RunningFeatureNormalizer,
 )
-from embodied_learning.data.amp_motion_bank import AmpMotionBank
+from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES, AmpMotionBank
 
 
 class AmpVecEnv(Protocol):
@@ -69,6 +69,65 @@ class AmpPpoConfig:
             raise ValueError("epochs and mini_batches must be >= 1.")
         if not math.isfinite(self.learning_rate) or self.learning_rate <= 0.0:
             raise ValueError("learning_rate must be positive.")
+
+
+class _RolloutCounts:
+    """Count pre-reset events and raw contexts before replay or step fallback."""
+
+    _events = {
+        "reached_goal": "goal_hits",
+        "settled_stand": "settled_stands",
+        "obstacle_collision": "collisions",
+        "fall": "falls",
+        "entered_roof": "entered_roof",
+        "cleared_first_obstacle": "cleared_first_obstacle",
+        "cleared_obstacle": "cleared_obstacle",
+    }
+
+    def __init__(self, device: torch.device) -> None:
+        self.events = torch.zeros(len(self._events), dtype=torch.long, device=device)
+        self.frames = torch.zeros(
+            len(AMP_CONTEXT_NAMES), dtype=torch.long, device=device
+        )
+
+    def update(self, infos: dict[str, Tensor]) -> None:
+        """Accumulate on the simulation device until the rollout ends."""
+        for index, key in enumerate(self._events):
+            if key in infos:
+                self.events[index] += infos[key].sum()
+        if "amp_context" in infos:
+            codes = infos["amp_context"]
+            self.frames.scatter_add_(0, codes, torch.ones_like(codes))
+
+    def metrics(self) -> dict[str, float]:
+        """Report exposure separately from balanced discriminator samples."""
+        return {
+            **{
+                f"events/{name}": float(count)
+                for name, count in zip(
+                    self._events.values(), self.events.tolist(), strict=True
+                )
+            },
+            **{
+                f"amp/frames_{name}": float(count)
+                for name, count in zip(
+                    AMP_CONTEXT_NAMES, self.frames.tolist(), strict=True
+                )
+            },
+        }
+
+
+def _adjust_ppo_lr(
+    optimizer: torch.optim.Optimizer, config: AmpPpoConfig, kl: float
+) -> None:
+    """Adapt the optimizer's current rate, including after checkpoint restore."""
+    if config.desired_kl <= 0.0:
+        return
+    for group in optimizer.param_groups:
+        if kl > config.desired_kl * 2.0:
+            group["lr"] = max(config.min_learning_rate, group["lr"] / 1.5)
+        elif kl < config.desired_kl * 0.5:
+            group["lr"] = min(config.max_learning_rate, group["lr"] * 1.5)
 
 
 def _build_mlp(
@@ -187,6 +246,17 @@ def load_amp_policy(
     return ac, ckpt
 
 
+def _load_training_checkpoint(
+    path: Path, device: torch.device, amp: AmpConfig
+) -> dict[str, Any]:
+    ckpt = torch.load(path, map_location=device, weights_only=True)
+    if ckpt["config"]["amp"].get("contextual", False) != amp.contextual:
+        raise ValueError(
+            "AMP context mode mismatch. Resume and init_from require the same mode."
+        )
+    return ckpt
+
+
 def train_amp_ppo(
     env: AmpVecEnv,
     motion_bank: AmpMotionBank,
@@ -230,7 +300,7 @@ def train_amp_ppo(
     start_iter = 0
     env_steps = 0
     if resume is not None:
-        ckpt = torch.load(resume, map_location=device, weights_only=False)
+        ckpt = _load_training_checkpoint(resume, device, config.amp)
         ac.load_state_dict(ckpt["actor_critic"], strict=True)
         ppo_opt.load_state_dict(ckpt["ppo_optimizer"])
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
@@ -241,7 +311,7 @@ def train_amp_ppo(
         if ckpt.get("cuda_rng"):
             torch.cuda.set_rng_state_all([r.cpu() for r in ckpt["cuda_rng"]])
     elif init_from is not None:
-        ckpt = torch.load(init_from, map_location=device, weights_only=False)
+        ckpt = _load_training_checkpoint(init_from, device, config.amp)
         if (
             int(ckpt["obs_dim"]) != env.obs_dim
             or int(ckpt["action_dim"]) != env.action_dim
@@ -287,7 +357,6 @@ def train_amp_ppo(
     t_steps = config.rollout_steps
     n_envs = env.num_envs
     obs = env.reset()
-    lr = config.learning_rate
     t0 = time.perf_counter()
     last_metrics: dict[str, float] = {}
 
@@ -303,12 +372,10 @@ def train_amp_ppo(
     for it in range(start_iter, start_iter + config.iterations):
         task_rew_sum = 0.0
         style_rew_sum = 0.0
-        goal_hits = 0
-        settled_stands = 0
-        collisions = 0
-        falls = 0
+        counts = _RolloutCounts(device)
         amp_t_list: list[Tensor] = []
         amp_n_list: list[Tensor] = []
+        amp_contexts: list[Tensor] = []
 
         for step_idx in range(t_steps):
             obs_buf[step_idx] = obs
@@ -322,7 +389,12 @@ def train_amp_ppo(
             amp_valid = infos.get("amp_valid", ~dones.bool())
             amp_style_scale = infos.get("amp_style_scale")
             stand_style_sub = infos.get("stand_style_sub")
-            style_rew = disc.predict_style_reward(amp_s_t, amp_s_next)
+            context = (
+                motion_bank.resolve_context(infos["amp_context"])
+                if config.amp.contextual
+                else None
+            )
+            style_rew = disc.predict_style_reward(amp_s_t, amp_s_next, context)
             if amp_style_scale is not None:
                 style_rew = style_rew * amp_style_scale
             if stand_style_sub is not None:
@@ -340,17 +412,12 @@ def train_amp_ppo(
             if amp_valid.any():
                 amp_t_list.append(amp_s_t[amp_valid].detach())
                 amp_n_list.append(amp_s_next[amp_valid].detach())
+                if context is not None:
+                    amp_contexts.append(context[amp_valid])
 
             task_rew_sum += float(task_rew.mean().item())
             style_rew_sum += float(style_rew.mean().item())
-            if "reached_goal" in infos:
-                goal_hits += int(infos["reached_goal"].sum().item())
-            if "settled_stand" in infos:
-                settled_stands += int(infos["settled_stand"].sum().item())
-            if "obstacle_collision" in infos:
-                collisions += int(infos["obstacle_collision"].sum().item())
-            if "fall" in infos:
-                falls += int(infos["fall"].sum().item())
+            counts.update(infos)
             obs = next_obs
 
         with torch.no_grad():
@@ -429,33 +496,38 @@ def train_amp_ppo(
                         .mean()
                     )
                     kl_val = float(kl.item())
-                    if config.desired_kl > 0.0:
-                        if kl_val > config.desired_kl * 2.0:
-                            lr = max(config.min_learning_rate, lr / 1.5)
-                        elif kl_val < config.desired_kl * 0.5:
-                            lr = min(config.max_learning_rate, lr * 1.5)
-                        for group in ppo_opt.param_groups:
-                            group["lr"] = lr
+                    _adjust_ppo_lr(ppo_opt, config, kl_val)
 
                 pi_loss_acc += float(pi_loss.item())
                 vf_loss_acc += float(vf_loss.item())
                 kl_acc += kl_val
                 n_mb += 1
 
-        # Update AMP discriminator on policy replay + category-balanced expert bank.
+        # Retain exactly the context used for each valid policy reward.
         if amp_t_list:
             pol_t_all = torch.cat(amp_t_list, dim=0)
             pol_n_all = torch.cat(amp_n_list, dim=0)
-            replay.insert(pol_t_all, pol_n_all)
+            replay.insert(
+                pol_t_all,
+                pol_n_all,
+                torch.cat(amp_contexts) if amp_contexts else None,
+            )
 
         disc_metrics: dict[str, float] = {}
+        sampled_contexts: list[Tensor] = []
         if replay.size > 0:
             bsz = min(config.amp.disc_batch_size, replay.size)
             for _ in range(config.amp.disc_updates_per_iter):
-                pol_t, pol_n = replay.sample(bsz)
-                exp_t, exp_n = motion_bank.sample_transitions(
-                    bsz, category_weights=config.amp.category_weights
-                )
+                if config.amp.contextual:
+                    pol_t, pol_n, context = replay.sample_with_context(bsz)
+                    exp_t, exp_n = motion_bank.sample_context_transitions(context)
+                    sampled_contexts.append(context)
+                else:
+                    context = None
+                    pol_t, pol_n = replay.sample(bsz)
+                    exp_t, exp_n = motion_bank.sample_transitions(
+                        bsz, category_weights=config.amp.category_weights
+                    )
                 disc.normalizer.update(pol_t)
                 disc.normalizer.update(exp_t)
                 disc_loss, disc_metrics = disc.compute_loss(
@@ -463,11 +535,19 @@ def train_amp_ppo(
                     policy_s_next=pol_n,
                     expert_s_t=exp_t,
                     expert_s_next=exp_n,
+                    context=context,
                 )
                 disc_opt.zero_grad()
                 disc_loss.backward()
                 nn.utils.clip_grad_norm_(disc.parameters(), config.max_grad_norm)
                 disc_opt.step()
+
+        if sampled_contexts:
+            sample_counts = torch.bincount(
+                torch.cat(sampled_contexts), minlength=len(AMP_CONTEXT_NAMES)
+            ).tolist()
+            for name, count in zip(AMP_CONTEXT_NAMES, sample_counts, strict=True):
+                disc_metrics[f"amp/samples_{name}"] = float(count)
 
         last_metrics = {
             "iter": float(it + 1),
@@ -476,13 +556,10 @@ def train_amp_ppo(
             "ppo/pi_loss": pi_loss_acc / max(n_mb, 1),
             "ppo/vf_loss": vf_loss_acc / max(n_mb, 1),
             "ppo/kl": kl_acc / max(n_mb, 1),
-            "ppo/lr": float(lr),
+            "ppo/lr": float(ppo_opt.param_groups[0]["lr"]),
             "reward/task_mean": task_rew_sum / t_steps,
             "reward/style_mean": style_rew_sum / t_steps,
-            "events/goal_hits": float(goal_hits),
-            "events/settled_stands": float(settled_stands),
-            "events/collisions": float(collisions),
-            "events/falls": float(falls),
+            **counts.metrics(),
             **disc_metrics,
         }
         if not all(math.isfinite(v) for v in last_metrics.values()):
