@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 import tempfile
 import time
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from embodied_learning.algorithms.amp_metrics import (  # noqa: E402
     read_metrics,
+    replay_history,
     write_scalars,
 )
 
@@ -25,6 +27,8 @@ def main() -> None:
     parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--port", type=int, default=16066)
     args = parser.parse_args()
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     with ExitStack() as stack:
         # Rebuild from the canonical JSONL on each start, without duplicate events.
         logdir = stack.enter_context(tempfile.TemporaryDirectory(prefix="amp-tb-"))
@@ -35,6 +39,7 @@ def main() -> None:
             writer = stack.enter_context(
                 SummaryWriter(f"{logdir}/{i + 1}-{run.name}", flush_secs=5)
             )
+            replay_history(writer, stream, metrics.stat().st_mtime)
             sources.append((stream, writer))
 
         board = program.TensorBoard()

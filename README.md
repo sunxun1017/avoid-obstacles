@@ -4,6 +4,8 @@ A modular research codebase for embodied imitation learning. Algorithms, robot
 tasks, simulators, and perception representations are kept behind small
 interfaces so they can be combined without making one depend on another.
 
+[G1 AMP 实时回放与 TensorBoard](docs/amp_live_viewer.md)
+
 ## Design goals
 
 - Keep learning algorithms independent of Isaac Lab, mjlab, and Gymnasium APIs.

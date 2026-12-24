@@ -1,10 +1,16 @@
 """Checks for AMP live metrics and playback controls."""
 
+from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from embodied_learning.algorithms.amp_metrics import read_metrics, write_scalars
+from embodied_learning.algorithms.amp_metrics import (
+    read_metrics,
+    replay_history,
+    write_scalars,
+)
 
 
 def test_partial_line_and_tensorboard_steps(tmp_path: Path) -> None:
@@ -47,7 +53,6 @@ def test_checkpoint_order_and_live_updates(tmp_path: Path, monkeypatch) -> None:
 
 def test_playback_uses_amp_observations(monkeypatch) -> None:
     pytest.importorskip("mjlab")
-    from unittest.mock import Mock
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from tools.experiments.play_amp_viser import AmpPlayback
@@ -62,3 +67,15 @@ def test_playback_uses_amp_observations(monkeypatch) -> None:
     assert playback.get_observations() == "next"
     playback.reset()
     assert playback.get_observations() == "start"
+
+
+def test_replay_keeps_training_time_across_resume() -> None:
+    stream = StringIO(
+        '{"iter":1,"elapsed_s":4}\n{"iter":2,"elapsed_s":9}\n'
+        '{"iter":3,"elapsed_s":2}\n'
+    )
+    writer = Mock()
+    replay_history(writer, stream, modified=100)
+    calls = writer.add_scalar.call_args_list
+    assert [c.kwargs["walltime"] for c in calls] == [93, 98, 100]
+    assert not list(read_metrics(stream))

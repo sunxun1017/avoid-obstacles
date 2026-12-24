@@ -10,11 +10,18 @@ if TYPE_CHECKING:
     from torch.utils.tensorboard import SummaryWriter
 
 
-def write_scalars(writer: SummaryWriter, metrics: dict[str, float]) -> None:
+def write_scalars(
+    writer: SummaryWriter,
+    metrics: dict[str, float],
+    *,
+    walltime: float | None = None,
+) -> None:
     """Use the original training iteration as the step, including on resume."""
     for tag, value in metrics.items():
         if tag != "iter":
-            writer.add_scalar(tag, value, global_step=int(metrics["iter"]))
+            writer.add_scalar(
+                tag, value, global_step=int(metrics["iter"]), walltime=walltime
+            )
 
 
 def read_metrics(stream: TextIO) -> Iterator[dict[str, float]]:
@@ -27,3 +34,19 @@ def read_metrics(stream: TextIO) -> Iterator[dict[str, float]]:
             return
         if line.strip():
             yield json.loads(line)
+
+
+def replay_history(writer: SummaryWriter, stream: TextIO, modified: float) -> None:
+    """Approximate timestamps from the last write and each segment's elapsed time."""
+    history = list(read_metrics(stream))
+    times = []
+    elapsed = previous = 0.0
+    for row in history:
+        current = row["elapsed_s"]
+        # A resume resets the elapsed timer but retains iteration numbers.
+        elapsed += current - previous if current >= previous else current
+        previous = current
+        times.append(elapsed)
+    for row, offset in zip(history, times, strict=True):
+        write_scalars(writer, row, walltime=modified - elapsed + offset)
+    writer.flush()

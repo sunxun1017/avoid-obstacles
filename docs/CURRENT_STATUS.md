@@ -211,3 +211,15 @@ v2 复测运行在 `zjut`（`robot706`、`NVIDIA GeForce RTX 4090`、`cuda:0`）
 
 - 当前工作区位于干净本地分支 `route-a-stage2`（Stage 1 `f3ceea7`、Stage 2 基建 `0c79f5f`、Stage 2 结项 `af77fb6`、Stage 3 结项 `6459c81`、Stage 4 结项 `00e4b27`；Stage 5 代码、13 项新单测与实测结论将随本轮本地提交固化，不推送远端；`runs/` 与 `.pt` 权重不纳入 Git 提交）。
 - 本地全量单测已验证通过：`pytest tests --ignore=tests/test_scan.py -q` -> **`796 passed`**，Stage 5 全部 Python 文件 `ruff check` 零报错。Route A 核心线上闭环里程碑（Stage 1–5）已全部收官，后续可扩展至多动态障碍追踪、`UNITREE_STAND` 微步抑制或 Phase 2 同构感知蒸馏。
+
+### 2026-12-24 · G1 AMP 实时诊断工具
+
+- 在 `feat/amp-live-viewer` 分支接入 [MJLab Viser 与 TensorBoard](amp_live_viewer.md)，
+  用 `tools/experiments/amp_monitor.sh start` 从本机启动。两套训练来自
+  `38f0cb51`，远端产物在 `runs/g1-amp-v5-roof-20261224/` 和
+  `runs/g1-amp-v5-hurdle-step-20261224/`，监控版本和启动日志在
+  `runs/amp-monitor/<时间>/`。
+- 在训练场景验证了切换、暂停、单步，以及跨栏权重从 1100 到 1150 轮的热加载。
+  仅验证监控链路，未重训或进行盲测。当前 zjut 的 cu126 环境在 RTX 5090 上报
+  CUDA kernel 不兼容，RTX 4090 可用。新启动的 AMP 训练默认同步写 TensorBoard，
+  现有训练可从 JSONL 持续读取。
