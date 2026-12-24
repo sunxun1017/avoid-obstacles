@@ -27,6 +27,7 @@ from embodied_learning.data.amp_features import (
     quat_rotate_inverse_wxyz,
     quat_rotate_wxyz,
 )
+from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank
 from embodied_learning.data.field_scenes import SceneManifest
 from embodied_learning.perception.voxel_heightmap import (
@@ -48,6 +49,7 @@ from embodied_learning.simulators.mjlab.amp_geometry import (
     record_substep_contacts,
 )
 from embodied_learning.simulators.mjlab.field_traversal import _box_spec
+from embodied_learning.tasks.amp_guided_reward import GuidedProgress
 from embodied_learning.tasks.amp_progress import ProgressReward
 from embodied_learning.tasks.cat_amp_reward import (
     AMP_FIELD_TASK_SCALES,
@@ -266,10 +268,17 @@ class CatAmpEnv:
         *,
         allowed_scenes: tuple[int, ...] | None = None,
         options: CatAmpEnvOptions | None = None,
+        guided_bank: GuidedBank | None = None,
         motion_bank: AmpMotionBank | None = None,
         device: str = "cuda:0",
     ) -> None:
         self.options = options or CatAmpEnvOptions()
+        self.guided_bank = guided_bank
+        if guided_bank is not None and (
+            not self.options.progress_control
+            or guided_bank.identity != manifest.identity
+        ):
+            raise ValueError("Guidance requires matching progress-control scenes.")
         if (
             self.options.v6
             and self.options.rsi_prob > 0.0
@@ -398,7 +407,7 @@ class CatAmpEnv:
             self.num_envs,
             self.device,
             motion_bank=motion_bank,
-            rsi_prob=self.options.rsi_prob,
+            rsi_prob=0.0 if guided_bank is not None else self.options.rsi_prob,
             rsi_category_weights=self.options.rsi_category_weights,
             balanced_starts=self.options.balanced_starts,
         )
@@ -407,7 +416,10 @@ class CatAmpEnv:
             if not self.options.v6 or any("step" in s.id for s in manifest.scenes):
                 raise ValueError("Progress control requires v6 without steps.")
             count = max(1, max(len(s.boxes) for s in manifest.scenes))
-            state.progress = ProgressReward(self.num_envs, count, self.device)
+            reward_cls = (
+                GuidedProgress if guided_bank is not None else ProgressReward
+            )
+            state.progress = reward_cls(self.num_envs, count, self.device)
 
         class _NativeAmpEnv(ManagerBasedRlEnv):
             def __init__(self) -> None:
@@ -616,10 +628,39 @@ class CatAmpEnv:
         }
         return obs, aux
 
+    def _guided_reset(self, ids: Tensor) -> None:
+        """Reset only selected slots after native controller and obstacle reset."""
+        bank = self.guided_bank
+        if bank is None:
+            return
+        self.reset_phase[ids] = 0
+        slots = ids[torch.rand(len(ids), device=self.device) < self.options.rsi_prob]
+        if slots.numel() == 0:
+            return
+        idx = bank.sample(self.state.scene_ids[slots])
+        bank.write(self, slots, idx)
+        self.reset_phase[slots] = bank.phase[idx]
+        progress = self.state.progress
+        assert isinstance(progress, GuidedProgress)
+        progress.reset(slots, self.state.prev_goal_dist[slots])
+        geo = self.native.amp_geometry
+        measured = geo.measure(self.native, self.state.scene_ids, per_foot=True)
+        progress.seed(
+            slots,
+            geo.boxes[self.state.scene_ids[slots]],
+            measured["foot_bounds"][slots],
+            measured["heads"][slots, 0] - geo.head_radius,
+            geo.entered,
+            geo.cleared,
+        )
+
     def reset(self) -> Tensor:
         self.native.reset()
         self.step_count.zero_()
         self._prev_joint_vel.zero_()
+        if self.guided_bank is not None:
+            self.reset_phase = torch.zeros_like(self.step_count)
+            self._guided_reset(torch.arange(self.num_envs, device=self.device))
         self._last_amp_obs = self._compute_amp_obs()
         obs, _ = self._query_field_and_obs(update_latch=False)
         return obs
@@ -702,9 +743,6 @@ class CatAmpEnv:
         progress = self.state.progress
         if progress is not None:
             terms["action_rate"] *= 0.5
-        task_reward = aggregate_amp_field_task_reward(
-            terms, AMP_FIELD_TASK_SCALES, dt=0.02
-        )
         stand_quality = compute_standing_quality(rew_inputs)
         self._prev_joint_vel.copy_(dq)
         fall = (aux["pelvis_z"] < self.options.fall_pelvis_z_m) | (
@@ -717,15 +755,7 @@ class CatAmpEnv:
             step_top,
             fall,
         )
-        if self.options.v6:
-            task_reward += traversal_reward(
-                events,
-                aux["head_sdf"],
-                aux["pelvis_z"],
-                q[:, 14],
-                self.state.prev_goal_dist - aux["goal_dist"],
-                target_progress=aux["target_speed"] * self.native.step_dt,
-            )
+        guided = isinstance(progress, GuidedProgress)
         if progress is not None:
             drive, pace_gate, stalled = progress.motion(
                 aux["goal_dist"],
@@ -734,11 +764,47 @@ class CatAmpEnv:
                 target_step=self.options.target_speed_m_s * self.native.step_dt,
             )
             geo = self.native.amp_geometry
-            stages, signals = progress.passage(
-                geo.boxes[self.state.scene_ids], aux, events, geo.cleared, q[:, 14]
+            if guided:
+                extra, pace_gate, signals = progress.guided(
+                    geo.boxes[self.state.scene_ids],
+                    aux,
+                    events,
+                    geo.cleared,
+                    q[:, 14],
+                    data.projected_gravity_b,
+                    data.root_link_lin_vel_w,
+                    feet_contact,
+                    terms,
+                    drive,
+                    pace_gate,
+                    stalled,
+                )
+            else:
+                stages, signals = progress.passage(
+                    geo.boxes[self.state.scene_ids],
+                    aux,
+                    events,
+                    geo.cleared,
+                    q[:, 14],
+                )
+                extra = drive + stages
+            events.update(signals)
+            events["stalled"] = stalled
+        task_reward = aggregate_amp_field_task_reward(
+            terms, AMP_FIELD_TASK_SCALES, dt=0.02
+        )
+        if self.options.v6:
+            gain = self.state.prev_goal_dist - aux["goal_dist"]
+            task_reward += traversal_reward(
+                events,
+                aux["head_sdf"],
+                aux["pelvis_z"],
+                q[:, 14],
+                torch.zeros_like(gain) if guided else gain,
+                target_progress=aux["target_speed"] * self.native.step_dt,
             )
-            events.update(signals, stalled=stalled)
-            task_reward += drive + stages - 4.0 * fall.float()
+        if progress is not None:
+            task_reward += extra - 4.0 * fall.float()
         self.state.prev_goal_dist.copy_(aux["goal_dist"])
 
         v_xy_norm = data.root_link_lin_vel_w[:, :2].norm(dim=-1)
@@ -815,6 +881,7 @@ class CatAmpEnv:
             self.native.reset(env_ids=reset_ids)
             self._prev_joint_vel[reset_ids] = 0.0
             self.step_count[reset_ids] = 0
+            self._guided_reset(reset_ids)
             obs, _ = self._query_field_and_obs(update_latch=False)
 
         self._last_amp_obs = self._compute_amp_obs()
@@ -841,6 +908,9 @@ class CatAmpEnv:
             "head_z": aux["head_z"],
             "feet_z": aux["feet_z"],
         }
+        if guided:
+            for phase in range(1, 5):
+                infos[f"reset_phase_{phase}"] = dones & (self.reset_phase == phase)
         return obs, task_reward, dones, infos
 
     def close(self) -> None:

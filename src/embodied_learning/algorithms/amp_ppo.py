@@ -20,6 +20,7 @@ from embodied_learning.algorithms.amp import (
     AmpReplayBuffer,
     RunningFeatureNormalizer,
 )
+from embodied_learning.algorithms.amp_cloning import ActionCloning
 from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES, AmpMotionBank
 
 
@@ -62,6 +63,7 @@ class AmpPpoConfig:
     seed: int = 42
     amp: AmpConfig = field(default_factory=AmpConfig)
     low_noise_cohort: bool = False
+    bc_steps: int = 0
 
     def __post_init__(self) -> None:
         if self.iterations < 1 or self.rollout_steps < 2:
@@ -86,6 +88,8 @@ class _RolloutCounts:
         "swing_clearance": "swing_clearance",
         "lead_foot_clear": "lead_foot_clear",
         "roof_recovery": "roof_recovery",
+        "foot_landing": "foot_landing",
+        **{f"reset_phase_{i}": f"reset_phase_{i}" for i in range(1, 5)},
         "stalled": "stalled_frames",
     }
 
@@ -290,10 +294,17 @@ def train_amp_ppo(
     git_head: str = "",
     extra_metadata: dict[str, Any] | None = None,
     on_metrics: Callable[[dict[str, float]], None] | None = None,
+    cloning: ActionCloning | None = None,
 ) -> Path:
     """Run vectorized AMP-PPO training and persist checkpoints + metrics."""
     if resume is not None and init_from is not None:
         raise ValueError("Cannot specify both resume and init_from.")
+    if (
+        bool(config.bc_steps) != (cloning is not None)
+        or config.bc_steps < 0
+        or (cloning and init_from)
+    ):
+        raise ValueError("BC requires guided labels and fresh or resumed training.")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(config.seed)
@@ -325,6 +336,8 @@ def train_amp_ppo(
         ckpt = _load_training_checkpoint(resume, device, config.amp)
         if ckpt["config"].get("low_noise_cohort", False) != config.low_noise_cohort:
             raise ValueError("Cannot change the PPO exploration schedule on resume.")
+        if ckpt["config"].get("bc_steps", 0) != config.bc_steps:
+            raise ValueError("Cannot change BC settings on resume.")
         ac.load_state_dict(ckpt["actor_critic"], strict=True)
         ppo_opt.load_state_dict(ckpt["ppo_optimizer"])
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
@@ -364,6 +377,28 @@ def train_amp_ppo(
                 )
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
 
+    if cloning is not None:
+        start_report = cloning.prepare(ac, config.bc_steps if resume is None else 0)
+        if resume is None:
+            print("BC completed", start_report, flush=True)
+            (output_dir / "bc.json").write_text(
+                json.dumps(start_report, indent=2) + "\n"
+            )
+            _save_amp_checkpoint(
+                output_dir / "model_0.pt",
+                ac=ac,
+                ppo_opt=ppo_opt,
+                disc=disc,
+                disc_opt=disc_opt,
+                config=config,
+                completed_iterations=0,
+                env_steps=0,
+                git_head=git_head,
+                manifest_digest=motion_bank.manifest_digest,
+                last_metrics=start_report,
+                extra_metadata=extra_metadata,
+            )
+
     (output_dir / "config.json").write_text(
         json.dumps(
             {
@@ -399,6 +434,8 @@ def train_amp_ppo(
     for it in range(start_iter, start_iter + config.iterations):
         if scales is not None:
             quiet, cap = exploration_schedule(it)
+            if cloning is not None:
+                cap = min(cap, 0.25)
             scales[::4] = quiet
             with torch.no_grad():
                 ac.log_std.clamp_(-3.0, math.log(cap))
@@ -411,7 +448,8 @@ def train_amp_ppo(
 
         for step_idx in range(t_steps):
             obs_buf[step_idx] = obs
-            ac.obs_normalizer.update(obs)
+            if cloning is None:
+                ac.obs_normalizer.update(obs)
             action, logp, val, mu, sd = ac.act(obs, scales)
             next_obs, task_rew, dones, infos = env.step(action)
             env_steps += n_envs
@@ -480,6 +518,7 @@ def train_amp_ppo(
         vf_loss_acc = 0.0
         kl_acc = 0.0
         n_mb = 0
+        bc_error = torch.zeros((), device=device)
 
         for _ in range(config.epochs):
             perm = torch.randperm(total_batch, device=device)
@@ -512,6 +551,10 @@ def train_amp_ppo(
                     - config.entropy_coef * ent_loss
                 )
 
+                if cloning is not None:
+                    bc_loss = cloning.loss(ac.actor, cloning.indices(512))
+                    loss = loss + max(0.1, 1.0 - it / 500) * bc_loss
+                    bc_error += bc_loss.detach()
                 ppo_opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(ac.parameters(), config.max_grad_norm)
@@ -610,6 +653,8 @@ def train_amp_ppo(
                     "exploration/all_std": float(std_buf.mean()),
                 }
             )
+        if cloning is not None:
+            last_metrics["bc/replay_mse"] = float(bc_error) / max(n_mb, 1)
         if not all(math.isfinite(v) for v in last_metrics.values()):
             raise RuntimeError(
                 f"Non-finite AMP-PPO metric at iter {it + 1}: {last_metrics}"

@@ -1,0 +1,197 @@
+"""Support-aware hurdle and roof rewards for guided G1 training."""
+
+from __future__ import annotations
+
+import torch
+from torch import Tensor
+
+from embodied_learning.tasks.amp_progress import ProgressReward
+
+
+class GuidedProgress(ProgressReward):
+    """Keep passage history, including progress preceding a reference reset."""
+
+    def __init__(self, n: int, boxes: int, device: torch.device) -> None:
+        super().__init__(n, boxes, device)
+        self.lift = torch.zeros_like(self.swing, dtype=torch.float32)
+        self.landed = torch.zeros_like(self.swing)
+        self.hold = torch.zeros_like(self.lead, dtype=torch.long)
+        self.foot_best = torch.full_like(self.best, -torch.inf)
+
+    def reset(self, ids: Tensor, distance: Tensor) -> None:
+        super().reset(ids, distance)
+        self.lift[ids] = 0
+        self.landed[ids] = False
+        self.hold[ids] = 0
+        self.foot_best[ids] = -torch.inf
+
+    def seed(
+        self,
+        ids: Tensor,
+        boxes: Tensor,
+        bounds: Tensor,
+        head_rear: Tensor,
+        entered: Tensor,
+        cleared: Tensor,
+    ) -> None:
+        """Suppress repeated entry, swing and clearance rewards on late starts."""
+        low, high = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
+        valid = boxes[..., 3] > 0
+        roof = valid & (low[..., 2] > 0.6)
+        bar = valid & ~roof
+        rear, front, sole = bounds.unbind(-1)
+        beyond = rear[:, None, :] > high[..., 0:1]
+        past = bar[..., None] & beyond
+        entered[ids] = (roof & (head_rear[:, None] >= low[..., 0])).any(1)
+        cleared[ids] = past.all(2) | (roof & (head_rear[:, None] > high[..., 0]))
+        self.lead[ids] = past.any(2)
+        self.landed[ids] = past & (sole[:, None, :] < 0.02)
+        self.swing[ids] = bar[..., None] & (front[:, None, :] >= low[..., 0:1])
+        self.lift[ids] = torch.where(
+            self.swing[ids],
+            1.0,
+            (sole[:, None, :] / (high[..., 2:3] + 0.06)).clamp(0, 1),
+        )
+        self.foot_best[ids] = front.amax(1)
+
+    def guided(
+        self,
+        boxes: Tensor,
+        aux: dict[str, Tensor],
+        events: dict[str, Tensor],
+        cleared: Tensor,
+        waist: Tensor,
+        gravity: Tensor,
+        velocity: Tensor,
+        contact: Tensor,
+        terms: dict[str, Tensor],
+        drive: Tensor,
+        gate: Tensor,
+        stalled: Tensor,
+    ) -> tuple[Tensor, Tensor, dict[str, Tensor]]:
+        """Shape controlled transfer and require sustained supported recovery."""
+        low, high = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
+        valid = boxes[..., 3] > 0
+        roof = valid & (low[..., 2] > 0.6)
+        bar = valid & ~roof
+        safe = events["safe_progress"]
+        rear, front, sole = aux["foot_bounds"].unbind(-1)
+        x = aux["root_xy"][:, 0]
+        foremost = front.amax(1)
+        foot_gain = torch.where(
+            torch.isfinite(self.foot_best),
+            (foremost - self.foot_best).clamp(0, 0.024),
+            0.0,
+        )
+        self.foot_best = torch.maximum(self.foot_best, foremost)
+        # Pelvis ahead of both toes or an extended, pitching root signals a dive.
+        over = (x - foremost).clamp_min(0.0)
+        tilt = gravity[:, 0].abs()
+        supported = (
+            contact.any(1)
+            & (over < 0.03)
+            & (tilt < 0.45)
+            & (velocity[:, 2] > -0.45)
+            & safe
+        )
+        near = (
+            bar
+            & (foremost[:, None] >= low[..., 0] - 0.36)
+            & (rear.amin(1)[:, None] <= high[..., 0] + 0.12)
+        )
+        transfer = near.any(1)
+        passage = (
+            roof
+            & (x[:, None] >= low[..., 0] - 0.75)
+            & (x[:, None] <= high[..., 0] + 0.65)
+        ).any(1)
+        # Avoid rewarding a stationary double stance. Relax the pace constraint
+        # only during a supported transfer, not merely near the obstacle.
+        rising = (sole.amax(1) > 0.018) & (contact.sum(1) == 1)
+        moving = transfer & supported & rising & ~stalled
+        terms["field_vel_track"] *= torch.where(transfer, 0.3, 1.0)
+        terms["heading_align"] *= torch.where(transfer, 0.45, 1.0)
+        terms["sdf_barrier"] *= torch.where(transfer & supported, 0.4, 1.0)
+        gate = torch.where(moving, torch.ones_like(gate), gate)
+        drive = torch.where(transfer, drive.clamp_max(0.10), drive)
+        drive = torch.where(passage, drive.clamp_max(0.20), drive)
+        # Credit new lift before overlap, then clearance and a loaded landing.
+        approach = (
+            near[..., None]
+            & (front[:, None, :] >= low[..., 0:1] - 0.34)
+            & (rear[:, None, :] <= high[..., 0:1])
+            & supported[:, None, None]
+        )
+        height = (sole[:, None, :] / (high[..., 2:3] + 0.06)).clamp(0, 1)
+        delta = (height - self.lift).clamp_min(0.0) * approach
+        self.lift += delta
+        swing = (
+            approach
+            & (front[:, None, :] >= low[..., 0:1])
+            & (sole[:, None, :] > high[..., 2:3] + 0.01)
+        )
+        past = (
+            bar[..., None]
+            & (rear[:, None, :] > high[..., 0:1])
+            & safe[:, None, None]
+        )
+        lead = past.any(2)
+        landing = past & contact[:, None, :] & supported[:, None, None]
+        swung = (swing & ~self.swing).sum((1, 2))
+        led = (lead & ~self.lead).sum(1)
+        landed = (landing & ~self.landed).sum((1, 2))
+        self.swing |= swing
+        self.lead |= lead
+        self.landed |= landing
+        # The head alone can cross the exit while both feet are still inside.
+        stable = (
+            supported
+            & (aux["pelvis_z"] >= 0.72)
+            & (waist.abs() <= 0.25)
+            & (tilt < 0.22)
+            & (velocity[:, 2].abs() < 0.25)
+            & (velocity[:, :2].norm(dim=-1) < 0.85)
+        )
+        planted = (contact[:, None, :] & (rear[:, None, :] > high[..., 0:1])).any(2)
+        ready = (
+            roof & cleared & (x[:, None] > high[..., 0]) & planted & stable[:, None]
+        )
+        self.hold = torch.where(ready, self.hold + 1, 0)
+        recovered = (self.hold >= 15) & ~self.recovered
+        self.recovered |= recovered
+        # Reduce the old head-exit bonus (1.5). The torso-progress
+        # term is replaced by the advance of the foremost foot.
+        clearance = events["cleared_count"]
+        head_pass = clearance * roof.any(1)
+        effort = (
+            2.0 * delta.sum((1, 2))
+            + 0.8 * swung
+            + 0.8 * led
+            + 1.2 * landed
+            + 1.5 * (clearance - head_pass)
+            - 1.25 * head_pass
+            + 5.0 * recovered.sum(1)
+        )
+        effort += 0.30 * moving + 0.32 * (foot_gain / 0.024) * passage * supported
+        unstable = (over / 0.10).clamp_max(1.0) + ((tilt - 0.42) / 0.25).clamp(
+            0.0, 1.0
+        )
+        effort -= 0.65 * unstable
+        # Braking matters even when the torso has already entered the goal.
+        braking = (1 - aux["goal_dist"] / 0.45).clamp(0, 1)
+        effort -= (
+            0.6
+            * braking
+            * (velocity[:, :2].norm(dim=-1) - aux["target_speed"]).clamp(0, 1)
+        )
+        return (
+            drive + effort,
+            gate,
+            dict(
+                swing_clearance=swung,
+                lead_foot_clear=led,
+                foot_landing=landed,
+                roof_recovery=recovered.sum(1),
+                stalled=stalled,
+            ),
+        )

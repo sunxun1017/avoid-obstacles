@@ -17,12 +17,14 @@ CODE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CODE / "src"))
 
 from embodied_learning.algorithms.amp import AmpConfig
+from embodied_learning.algorithms.amp_cloning import ActionCloning
 from embodied_learning.algorithms.amp_metrics import write_scalars
 from embodied_learning.algorithms.amp_ppo import (
     AmpPpoConfig,
     load_amp_policy,
     train_amp_ppo,
 )
+from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank, manifest_sha256
 from embodied_learning.data.field_scenes import SceneManifest, load_scene_manifest
 from embodied_learning.simulators.mjlab.cat_amp_env import (
@@ -477,6 +479,12 @@ def main() -> None:
         default=None,
         help="Train v6 with progress rewards and a low-noise PPO cohort.",
     )
+    parser.add_argument(
+        "--guided-bank",
+        type=Path,
+        help="Train-layout control bank for phase resets and BC.",
+    )
+    parser.add_argument("--bc-steps", type=int, default=None)
     parser.add_argument("--eval-split", choices=("dev", "blind"))
     parser.add_argument("--episodes-per-scene", type=int, default=16)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -501,6 +509,8 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.mode == "eval":
+        if args.guided_bank or args.bc_steps is not None:
+            parser.error("Guidance is training-only.")
         if args.progress_control is not None:
             parser.error("Progress control is a training option only.")
         if args.checkpoint is None:
@@ -567,6 +577,26 @@ def main() -> None:
     progress = (
         saved_progress if args.progress_control is None else args.progress_control
     )
+    guided = args.guided_bank is not None
+    if guided:
+        if args.init_from or args.progress_control is False:
+            parser.error(
+                "Guided training requires progress control without init-from."
+            )
+        progress = True
+    elif args.bc_steps is not None:
+        parser.error("BC requires --guided-bank.")
+    bc_steps = (
+        (
+            args.bc_steps
+            if args.bc_steps is not None
+            else resume_meta.get("bc_steps", 3000)
+        )
+        if guided
+        else 0
+    )
+    if guided and bc_steps < 1:
+        parser.error("Use positive BC steps.")
     if args.resume and progress != saved_progress:
         parser.error("Cannot change progress control on resume.")
     if progress and (not v6 or args.include_steps or args.specialist == "all"):
@@ -585,6 +615,10 @@ def main() -> None:
     manifest = load_scene_manifest(train_manifest_path)
     if resume_meta.get("scene_identity", manifest.identity) != manifest.identity:
         raise ValueError("Resume scene identity mismatch.")
+    labels = GuidedBank(args.guided_bank, manifest, args.device) if guided else None
+    control_digest = labels.digest if labels else None
+    if args.resume and resume_meta.get("control_digest") != control_digest:
+        parser.error("Cannot change the guided control bank on resume.")
     exclude_prefixes: tuple[str, ...] = ()
     if v6:
         cat_weights = None
@@ -648,11 +682,16 @@ def main() -> None:
         motion_bank=motion_bank,
         device=args.device,
         allowed_scenes=allowed,
+        guided_bank=labels,
     )
     if progress:
         style_w, task_w = 0.30, 0.70
     cfg = AmpPpoConfig(
         iterations=iters,
+        bc_steps=bc_steps,
+        init_noise_std=0.2 if guided else 0.8,
+        min_learning_rate=1e-5 if guided else 5e-5,
+        max_learning_rate=1e-4 if guided else 3e-3,
         rollout_steps=rollout_steps,
         epochs=5,
         mini_batches=8,
@@ -684,12 +723,20 @@ def main() -> None:
             writer = stack.enter_context(SummaryWriter(str(log_dir), flush_secs=10))
             on_metrics = partial(write_scalars, writer)
             print(f"TensorBoard: {log_dir}", flush=True)
+        cloning = None
+        if labels is not None:
+            print("Building train-only BC observations", labels.digest, flush=True)
+            env.reset()
+            cloning = ActionCloning(
+                labels.observations(env), labels.frames[:, 71:], labels.phase
+            )
         latest = train_amp_ppo(
             env,
             motion_bank,
             cfg,
             out / "train",
             on_metrics=on_metrics,
+            cloning=cloning,
             resume=args.resume,
             init_from=args.init_from,
             git_head=_git_head(),
@@ -699,6 +746,8 @@ def main() -> None:
                 "scene_identity": manifest.identity,
                 "include_steps": args.include_steps,
                 "allowed_scenes": allowed,
+                "control_digest": control_digest,
+                "bc_steps": bc_steps,
                 "kp_scale": 1.0,
                 "kd_scale": 1.0,
                 "external_pushes": False,

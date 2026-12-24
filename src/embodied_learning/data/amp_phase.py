@@ -16,7 +16,8 @@ def motion_window(
     A crouched head moves ahead of the pelvis. Keep the entire recovery phase
     in the roof context even after the head has cleared the far edge.
     """
-    overhead = (bottom > 0.60) & (bottom < 1.32)
+    # Box center minus half-height can put a 1.32 m aperture one ULP below.
+    overhead = (bottom > 0.60) & (bottom < 1.32 - 1e-6)
     roof = overhead & (root_x >= left_edge - 0.80) & (root_x <= right_edge + 0.50)
     low = (
         (bottom <= 0.60) & (front >= left_edge - 0.55) & (rear <= right_edge + 0.20)
