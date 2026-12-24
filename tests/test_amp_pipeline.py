@@ -658,3 +658,48 @@ def test_amp_ppo_init_from_resets_critic(tmp_path: Path) -> None:
     ckpt2 = train_amp_ppo(env, bank, cfg2, tmp_path / "dst", init_from=ckpt1)
     _, dst_meta = load_amp_policy(ckpt2, device="cpu")
     assert dst_meta["completed_iterations"] == 1
+
+
+def test_ik_leg_solver_and_mirror_symmetry() -> None:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools.data.synthesize_amp_motions import G1LegIKModel, mirror_g1_trajectory
+
+    rp = np.array([[0.1, 0.2, 0.76]], dtype=np.float32)
+    rq = np.array([[0.99, 0.05, 0.08, -0.07]], dtype=np.float32)
+    rq /= np.linalg.norm(rq, axis=-1, keepdims=True)
+    jp = np.zeros((1, 29), dtype=np.float32)
+    jp[0, 0] = -0.25
+    jp[0, 3] = 0.45
+    jp[0, 4] = -0.20
+    jp[0, 12] = 0.12
+    jp[0, 16] = 0.30
+
+    rp_m, rq_m, jp_m = mirror_g1_trajectory(rp, rq, jp)
+    rp_mm, rq_mm, jp_mm = mirror_g1_trajectory(rp_m, rq_m, jp_m)
+    assert np.allclose(rp, rp_mm, atol=1e-6)
+    assert np.allclose(rq, rq_mm, atol=1e-6)
+    assert np.allclose(jp, jp_mm, atol=1e-6)
+
+    ik = G1LegIKModel()
+    q0 = np.zeros((1, 29), dtype=np.float32)
+    q0[0, 3] = 0.35
+    q0[0, 9] = 0.35
+    q0[0, 0] = -0.15
+    q0[0, 6] = -0.15
+    q0[0, 4] = -0.20
+    q0[0, 10] = -0.20
+    root_p = np.array([[0.0, 0.0, 0.76]], dtype=np.float32)
+    root_q = np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+    fk = ik.fk_feet_and_head(root_p, root_q, q0)
+    target_p = fk["foot_pos"].copy()
+    target_p[0, 0, 2] += 0.12
+    q_sol, max_err, _ = ik.solve_legs_ik(
+        root_p, root_q, q0, target_p, fk["foot_quat"]
+    )
+    fk_sol = ik.fk_feet_and_head(root_p, root_q, q_sol)
+    assert max_err < 0.005
+    assert float(fk_sol["foot_pos"][0, 0, 2] - fk["foot_pos"][0, 0, 2]) == (
+        pytest.approx(0.12, abs=0.005)
+    )
