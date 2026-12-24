@@ -1,0 +1,2180 @@
+{
+  "settings": {
+    "noise_level": 0.0,
+    "kp_scale": 1.0,
+    "kd_scale": 1.0,
+    "external_push": false,
+    "random_rfi": false,
+    "control_hz": 50,
+    "physics_hz": 500,
+    "foot_friction": 0.6
+  },
+  "specialist": "roof",
+  "identity": "5d654c7d6a7c273a393de2bd41ff0f913382f414aee255fc5d9fa34e941456b3",
+  "split": "train",
+  "sha256": "19b1d2a997938c6a5e33122bbdfb6592d102a7f26185c93bd799f09a982a70e3",
+  "count": 46728,
+  "accepted": 52,
+  "audit": [
+    {
+      "name": "train_flat_anchor_0",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 8480,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.743384,
+      "joint_limit_margin_rad": 0.093846,
+      "torque_clipped_steps": 0
+    },
+    {
+      "name": "train_flat_anchor_1",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 8200,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.743386,
+      "joint_limit_margin_rad": 0.094209,
+      "torque_clipped_steps": 0
+    },
+    {
+      "name": "train_flat_anchor_2",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 8480,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.743384,
+      "joint_limit_margin_rad": 0.09382,
+      "torque_clipped_steps": 0
+    },
+    {
+      "name": "train_flat_anchor_3",
+      "kind": "flat",
+      "heights": [],
+      "length": 1.3,
+      "center": 0.0,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.235,
+      "boxes": [],
+      "accepted": true,
+      "samples": 8200,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": null,
+      "nearest_geom": null,
+      "final_stand_s": 3.644,
+      "min_pelvis_m": 0.743376,
+      "joint_limit_margin_rad": 0.094182,
+      "torque_clipped_steps": 0
+    },
+    {
+      "name": "train_0_roof_115_100_0",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063909,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649401,
+      "joint_limit_margin_rad": 0.040379,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086091,
+      "head_travel_m": 1.11929,
+      "head_clear_s": 8.774
+    },
+    {
+      "name": "train_0_roof_115_100_1",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063903,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649402,
+      "joint_limit_margin_rad": 0.039973,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086097,
+      "head_travel_m": 1.11939,
+      "head_clear_s": 8.224
+    },
+    {
+      "name": "train_0_roof_115_100_2",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063957,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649449,
+      "joint_limit_margin_rad": 0.045529,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086043,
+      "head_travel_m": 1.11868,
+      "head_clear_s": 8.246
+    },
+    {
+      "name": "train_0_roof_115_100_3",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063958,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.64945,
+      "joint_limit_margin_rad": 0.045204,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086042,
+      "head_travel_m": 1.11867,
+      "head_clear_s": 7.692
+    },
+    {
+      "name": "train_0_roof_120_130_0",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055919,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672312,
+      "joint_limit_margin_rad": 0.078073,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144081,
+      "head_travel_m": 1.41853,
+      "head_clear_s": 9.288
+    },
+    {
+      "name": "train_0_roof_120_130_1",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055916,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672308,
+      "joint_limit_margin_rad": 0.077133,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144084,
+      "head_travel_m": 1.41889,
+      "head_clear_s": 8.738
+    },
+    {
+      "name": "train_0_roof_120_130_2",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055943,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.083007,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144057,
+      "head_travel_m": 1.41902,
+      "head_clear_s": 8.772
+    },
+    {
+      "name": "train_0_roof_120_130_3",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055942,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.082776,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144058,
+      "head_travel_m": 1.41986,
+      "head_clear_s": 8.22
+    },
+    {
+      "name": "train_0_roof_125_160_0",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055291,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.093954,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194709,
+      "head_travel_m": 1.71902,
+      "head_clear_s": 9.802
+    },
+    {
+      "name": "train_0_roof_125_160_1",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055289,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695171,
+      "joint_limit_margin_rad": 0.094326,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194711,
+      "head_travel_m": 1.71917,
+      "head_clear_s": 9.251999999999999
+    },
+    {
+      "name": "train_0_roof_125_160_2",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055304,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.093985,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194696,
+      "head_travel_m": 1.71885,
+      "head_clear_s": 9.302
+    },
+    {
+      "name": "train_0_roof_125_160_3",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055303,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.094306,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194697,
+      "head_travel_m": 1.71885,
+      "head_clear_s": 8.748000000000001
+    },
+    {
+      "name": "train_0_roof_135_130_0",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077449,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.093954,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272551,
+      "head_travel_m": 1.41884,
+      "head_clear_s": 9.606
+    },
+    {
+      "name": "train_0_roof_135_130_1",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077447,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741068,
+      "joint_limit_margin_rad": 0.094324,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272553,
+      "head_travel_m": 1.41975,
+      "head_clear_s": 9.064
+    },
+    {
+      "name": "train_0_roof_135_130_2",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.07748,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.093979,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.27252,
+      "head_travel_m": 1.41958,
+      "head_clear_s": 9.134
+    },
+    {
+      "name": "train_0_roof_135_130_3",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": -0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077479,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.09435,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272521,
+      "head_travel_m": 1.41951,
+      "head_clear_s": 8.584
+    },
+    {
+      "name": "train_0_roof_120_160_0",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055919,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672312,
+      "joint_limit_margin_rad": 0.078072,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144081,
+      "head_travel_m": 1.71931,
+      "head_clear_s": 9.674000000000001
+    },
+    {
+      "name": "train_0_roof_120_160_1",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055916,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672308,
+      "joint_limit_margin_rad": 0.077132,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144084,
+      "head_travel_m": 1.71949,
+      "head_clear_s": 9.129999999999999
+    },
+    {
+      "name": "train_0_roof_120_160_2",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055943,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.083007,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144057,
+      "head_travel_m": 1.71934,
+      "head_clear_s": 9.196000000000002
+    },
+    {
+      "name": "train_0_roof_120_160_3",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": -0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055942,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.082891,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144058,
+      "head_travel_m": 1.71963,
+      "head_clear_s": 8.646
+    },
+    {
+      "name": "train_0_roof_125_100_0",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055292,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.093954,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194709,
+      "head_travel_m": 1.11932,
+      "head_clear_s": 8.95
+    },
+    {
+      "name": "train_0_roof_125_100_1",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055291,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695171,
+      "joint_limit_margin_rad": 0.094324,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194709,
+      "head_travel_m": 1.11892,
+      "head_clear_s": 8.406
+    },
+    {
+      "name": "train_0_roof_125_100_2",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055304,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.093979,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194699,
+      "head_travel_m": 1.1188,
+      "head_clear_s": 8.456
+    },
+    {
+      "name": "train_0_roof_125_100_3",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": -0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            -0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055303,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.094348,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194698,
+      "head_travel_m": 1.11939,
+      "head_clear_s": 7.9079999999999995
+    },
+    {
+      "name": "train_1_roof_115_100_0",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063909,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.6494,
+      "joint_limit_margin_rad": 0.040366,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086091,
+      "head_travel_m": 1.11954,
+      "head_clear_s": 10.382000000000001
+    },
+    {
+      "name": "train_1_roof_115_100_1",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063903,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649402,
+      "joint_limit_margin_rad": 0.039833,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086097,
+      "head_travel_m": 1.11917,
+      "head_clear_s": 9.83
+    },
+    {
+      "name": "train_1_roof_115_100_2",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063957,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.649449,
+      "joint_limit_margin_rad": 0.045541,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086043,
+      "head_travel_m": 1.11913,
+      "head_clear_s": 9.888
+    },
+    {
+      "name": "train_1_roof_115_100_3",
+      "kind": "roof",
+      "heights": [
+        1.15
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.25
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.063956,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.64945,
+      "joint_limit_margin_rad": 0.045214,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.086044,
+      "head_travel_m": 1.1193,
+      "head_clear_s": 9.334
+    },
+    {
+      "name": "train_1_roof_120_130_0",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055918,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672312,
+      "joint_limit_margin_rad": 0.078072,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144082,
+      "head_travel_m": 1.41916,
+      "head_clear_s": 10.882000000000001
+    },
+    {
+      "name": "train_1_roof_120_130_1",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055916,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672308,
+      "joint_limit_margin_rad": 0.077132,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144084,
+      "head_travel_m": 1.41893,
+      "head_clear_s": 10.332
+    },
+    {
+      "name": "train_1_roof_120_130_2",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055943,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.083008,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144057,
+      "head_travel_m": 1.41871,
+      "head_clear_s": 10.412
+    },
+    {
+      "name": "train_1_roof_120_130_3",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055942,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.082862,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144058,
+      "head_travel_m": 1.41846,
+      "head_clear_s": 9.856
+    },
+    {
+      "name": "train_1_roof_125_160_0",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055292,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.093954,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194708,
+      "head_travel_m": 1.71927,
+      "head_clear_s": 11.382000000000001
+    },
+    {
+      "name": "train_1_roof_125_160_1",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055291,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695171,
+      "joint_limit_margin_rad": 0.094324,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194709,
+      "head_travel_m": 1.71918,
+      "head_clear_s": 10.83
+    },
+    {
+      "name": "train_1_roof_125_160_2",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055304,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.093979,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194696,
+      "head_travel_m": 1.71924,
+      "head_clear_s": 10.937999999999999
+    },
+    {
+      "name": "train_1_roof_125_160_3",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055302,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.09435,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194698,
+      "head_travel_m": 1.71923,
+      "head_clear_s": 10.382000000000001
+    },
+    {
+      "name": "train_1_roof_135_130_0",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077448,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.093954,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272552,
+      "head_travel_m": 1.41922,
+      "head_clear_s": 11.168000000000001
+    },
+    {
+      "name": "train_1_roof_135_130_1",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077447,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741068,
+      "joint_limit_margin_rad": 0.094324,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272553,
+      "head_travel_m": 1.41941,
+      "head_clear_s": 10.616
+    },
+    {
+      "name": "train_1_roof_135_130_2",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.07748,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.093979,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.27252,
+      "head_travel_m": 1.41921,
+      "head_clear_s": 10.744
+    },
+    {
+      "name": "train_1_roof_135_130_3",
+      "kind": "roof",
+      "heights": [
+        1.35
+      ],
+      "length": 1.3,
+      "center": 0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.4500000000000002
+          ],
+          "half_size": [
+            0.65,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.077479,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.741067,
+      "joint_limit_margin_rad": 0.094349,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.272521,
+      "head_travel_m": 1.41954,
+      "head_clear_s": 10.192
+    },
+    {
+      "name": "train_1_roof_120_160_0",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055919,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672311,
+      "joint_limit_margin_rad": 0.078078,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144081,
+      "head_travel_m": 1.71944,
+      "head_clear_s": 11.23
+    },
+    {
+      "name": "train_1_roof_120_160_1",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055916,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672308,
+      "joint_limit_margin_rad": 0.077131,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144084,
+      "head_travel_m": 1.71953,
+      "head_clear_s": 10.68
+    },
+    {
+      "name": "train_1_roof_120_160_2",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055943,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.083007,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144057,
+      "head_travel_m": 1.71922,
+      "head_clear_s": 10.812000000000001
+    },
+    {
+      "name": "train_1_roof_120_160_3",
+      "kind": "roof",
+      "heights": [
+        1.2
+      ],
+      "length": 1.6,
+      "center": 0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.3
+          ],
+          "half_size": [
+            0.8,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055942,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.672303,
+      "joint_limit_margin_rad": 0.082791,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.144058,
+      "head_travel_m": 1.71928,
+      "head_clear_s": 10.260000000000002
+    },
+    {
+      "name": "train_1_roof_125_100_0",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.55,
+      "goal": 2.1,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055291,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695172,
+      "joint_limit_margin_rad": 0.093954,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194709,
+      "head_travel_m": 1.11958,
+      "head_clear_s": 10.546000000000001
+    },
+    {
+      "name": "train_1_roof_125_100_1",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.35,
+      "goal": 2.1,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 8760,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055289,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695171,
+      "joint_limit_margin_rad": 0.094324,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194711,
+      "head_travel_m": 1.11945,
+      "head_clear_s": 9.994
+    },
+    {
+      "name": "train_1_roof_125_100_2",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.3,
+      "goal": 2.45,
+      "side": 0,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9320,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055302,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.093979,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194698,
+      "head_travel_m": 1.11897,
+      "head_clear_s": 10.068000000000001
+    },
+    {
+      "name": "train_1_roof_125_100_3",
+      "kind": "roof",
+      "heights": [
+        1.25
+      ],
+      "length": 1.0,
+      "center": 0.3,
+      "start": -2.1,
+      "goal": 2.45,
+      "side": 1,
+      "swing": 0.4,
+      "stride": 0.21,
+      "boxes": [
+        {
+          "center": [
+            0.3,
+            0.0,
+            1.35
+          ],
+          "half_size": [
+            0.5,
+            1.6,
+            0.1
+          ]
+        }
+      ],
+      "accepted": true,
+      "samples": 9040,
+      "first_hit": null,
+      "forbidden_contacts": 0,
+      "bypass": false,
+      "min_gap_m": 0.055302,
+      "nearest_geom": "head_collision",
+      "final_stand_s": 3.646,
+      "min_pelvis_m": 0.695192,
+      "joint_limit_margin_rad": 0.094349,
+      "torque_clipped_steps": 0,
+      "full_head_entered": true,
+      "head_top_max_m": 1.194698,
+      "head_travel_m": 1.1193,
+      "head_clear_s": 9.516
+    }
+  ]
+}
