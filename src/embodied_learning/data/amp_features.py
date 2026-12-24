@@ -25,6 +25,7 @@ AMP_CATEGORIES: tuple[str, ...] = (
     "overhead",
     "dodge",
     "locomotion",
+    "stand",
 )
 AMP_CONTACT_TYPES: tuple[str, ...] = ("bipedal", "hand_contact")
 

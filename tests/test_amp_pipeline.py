@@ -15,6 +15,7 @@ from embodied_learning.algorithms.amp import (
     AmpReplayBuffer,
 )
 from embodied_learning.data.amp_features import (
+    AMP_CATEGORIES,
     AMP_FRAME_DIM,
     AMP_JOINT_DIM,
     AMP_KEY_BODY_NAMES,
@@ -663,6 +664,7 @@ def test_amp_ppo_init_from_resets_critic(tmp_path: Path) -> None:
 def test_ik_leg_solver_and_mirror_symmetry() -> None:
     import sys
 
+    assert "stand" in AMP_CATEGORIES
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from tools.data.synthesize_amp_motions import G1LegIKModel, mirror_g1_trajectory
 

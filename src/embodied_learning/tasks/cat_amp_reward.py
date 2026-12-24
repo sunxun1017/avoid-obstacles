@@ -20,7 +20,7 @@ AMP_FIELD_TASK_SCALES: dict[str, float] = {
     "field_vel_track": 0.70,
     "heading_align": 0.30,
     "sdf_barrier": -0.25,
-    "collision_penalty": -1.50,
+    "collision_penalty": -1.00,
     "standing_stability": 1.20,
     "action_rate": -0.10,
 }
@@ -113,7 +113,7 @@ def compute_amp_field_task_terms(x: AmpFieldRewardInputs) -> dict[str, Tensor]:
         mw = torch.ones_like(x.target_speed_m_s)
 
     if x.goal_dist_m is not None:
-        stand_gate = (1.0 - mw) * (x.goal_dist_m <= 0.26).to(dtype=torch.float32)
+        stand_gate = (1.0 - mw) * (x.goal_dist_m <= 0.30).to(dtype=torch.float32)
     else:
         stand_gate = torch.zeros_like(mw)
 

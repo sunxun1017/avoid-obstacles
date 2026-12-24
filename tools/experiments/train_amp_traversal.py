@@ -347,7 +347,7 @@ def main() -> None:
     bank = load_field_cache(cache_manifest.path, manifest, device=args.device)
     exclude_prefixes: tuple[str, ...] = ()
     if args.specialist == "roof":
-        cat_weights = {"locomotion": 0.65, "overhead": 0.35}
+        cat_weights = {"locomotion": 0.57, "overhead": 0.35, "stand": 0.08}
         rsi_weights: tuple[tuple[str, float], ...] = (
             ("locomotion", 0.65),
             ("overhead", 0.35),
@@ -355,7 +355,7 @@ def main() -> None:
         style_w, task_w = 0.65, 0.35
     elif args.specialist == "hurdle_step":
         exclude_prefixes = ("jumps",)
-        cat_weights = {"locomotion": 0.65, "low_obstacle": 0.35}
+        cat_weights = {"locomotion": 0.57, "low_obstacle": 0.35, "stand": 0.08}
         rsi_weights = (("locomotion", 0.65), ("low_obstacle", 0.35))
         style_w, task_w = 0.65, 0.35
     else:

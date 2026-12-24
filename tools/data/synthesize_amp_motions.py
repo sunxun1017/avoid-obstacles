@@ -622,8 +622,48 @@ def _slice_windows(
     return out
 
 
+def load_atom_g1_npz(
+    npz_path: Path, *, dst_fps: float = 50.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Load an atom_g1 G1 npz, reorder to CAT_JOINT_NAMES, resample, shift XY."""
+    with np.load(npz_path, allow_pickle=True) as z:
+        qpos = np.asarray(z["qpos"], dtype=np.float32)
+        src_fps = float(np.asarray(z["fps"]).reshape(-1)[0])
+        jnames = tuple(str(x) for x in z["robot_joint_names"].tolist())
+    if qpos.ndim != 2 or qpos.shape[1] != 36:
+        raise ValueError(f"Expected qpos [T, 36] in {npz_path}, got {qpos.shape}.")
+    rp = qpos[:, 0:3].copy()
+    rq = qpos[:, 3:7].copy()
+    rq /= np.linalg.norm(rq, axis=-1, keepdims=True).clip(min=1e-8)
+    jp_raw = qpos[:, 7:36]
+    if jnames == CAT_JOINT_NAMES:
+        jp = jp_raw.copy()
+    else:
+        perm = [jnames.index(n) for n in CAT_JOINT_NAMES]
+        jp = jp_raw[:, perm].copy()
+
+    if abs(src_fps - dst_fps) > 1e-6:
+        dur = (len(rp) - 1) / src_fps
+        n_dst = max(2, int(round(dur * dst_fps)) + 1)
+        t_dst = np.linspace(0.0, len(rp) - 1, n_dst, dtype=np.float64)
+        i0 = np.floor(t_dst).astype(np.int64)
+        i1 = np.minimum(i0 + 1, len(rp) - 1)
+        alpha = (t_dst - i0)[:, None]
+        rp = ((1.0 - alpha) * rp[i0] + alpha * rp[i1]).astype(np.float32)
+        jp = ((1.0 - alpha) * jp[i0] + alpha * jp[i1]).astype(np.float32)
+        rq = _slerp_batch(rq[i0], rq[i1], alpha).astype(np.float32)
+
+    rp[:, 0] -= rp[0, 0]
+    rp[:, 1] -= rp[0, 1]
+    return rp, rq, jp
+
+
 def build_ik_v5_bank(
-    csv_paths: list[Path], output_dir: Path, *, src_fps: float = 120.0
+    csv_paths: list[Path],
+    output_dir: Path,
+    *,
+    src_fps: float = 120.0,
+    atom_npz_dir: Path | None = None,
 ) -> Path:
     clips_dir = output_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
@@ -812,6 +852,34 @@ def build_ik_v5_bank(
                     )
                     summary_meta[f"showcase_{tag}"] = smeta
 
+    if atom_npz_dir is not None and atom_npz_dir.is_dir():
+        for npz_path in sorted(atom_npz_dir.glob("*.npz")):
+            rp_a, rq_a, jp_a = load_atom_g1_npz(npz_path, dst_fps=50.0)
+            stem_a = npz_path.stem.replace("_stageii_unitree_g1", "")
+            stem_a = stem_a.replace("_-__", "_").replace("_-_", "_")
+            if "stand" in stem_a.lower():
+                for tag_a, r_p, r_q, j_p in (
+                    (f"stand_{stem_a}", rp_a, rq_a, jp_a),
+                    (
+                        f"stand_{stem_a}_mir",
+                        *mirror_g1_trajectory(rp_a, rq_a, jp_a),
+                    ),
+                ):
+                    arr_a = ik.compute_amp_arrays(r_p, r_q, j_p, fps=50.0)
+                    _save_family(tag_a, "stand", arr_a, full_clip=True)
+            else:
+                items_a = [(f"atom_{stem_a}", rp_a, rq_a, jp_a)]
+                if "forward_only" in stem_a.lower():
+                    items_a.append(
+                        (
+                            f"atom_{stem_a}_mir",
+                            *mirror_g1_trajectory(rp_a, rq_a, jp_a),
+                        )
+                    )
+                for tag_a, r_p, r_q, j_p in items_a:
+                    arr_a = ik.compute_amp_arrays(r_p, r_q, j_p, fps=50.0)
+                    _save_family(tag_a, "locomotion", arr_a)
+
     manifest_path = output_dir / "manifest.json"
     digest = write_amp_manifest(manifest_path, clips_meta)
     (output_dir / "synthesis_meta.json").write_text(
@@ -834,8 +902,14 @@ def main() -> None:
     parser.add_argument("--csvs", type=Path, nargs="+", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--src-fps", type=float, default=120.0)
+    parser.add_argument("--atom-npz-dir", type=Path, default=None)
     args = parser.parse_args()
-    build_ik_v5_bank(args.csvs, args.output_dir, src_fps=args.src_fps)
+    build_ik_v5_bank(
+        args.csvs,
+        args.output_dir,
+        src_fps=args.src_fps,
+        atom_npz_dir=args.atom_npz_dir,
+    )
 
 
 if __name__ == "__main__":

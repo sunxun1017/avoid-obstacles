@@ -73,8 +73,8 @@ class CatAmpEnvOptions:
     terminate_on_collision: bool = False
     rsi_prob: float = 0.0
     stand_hold_steps: int = 150
-    arrival_ramp_start_m: float = 0.60
-    arrival_ramp_end_m: float = 0.15
+    arrival_ramp_start_m: float = 0.45
+    arrival_ramp_end_m: float = 0.05
     park_enter_radius_m: float = 0.22
     park_exit_radius_m: float = 0.30
     foot_guidance_radius_m: float = 0.35
@@ -517,16 +517,6 @@ class CatAmpEnv:
         )
 
         if self.options.stand_hold_steps > 0:
-            if update_latch:
-                self.state.parked = torch.where(
-                    goal_dist_1d <= self.options.park_enter_radius_m,
-                    torch.ones_like(self.state.parked),
-                    torch.where(
-                        goal_dist_1d >= self.options.park_exit_radius_m,
-                        torch.zeros_like(self.state.parked),
-                        self.state.parked,
-                    ),
-                )
             denom = max(
                 self.options.arrival_ramp_start_m
                 - self.options.arrival_ramp_end_m,
@@ -535,11 +525,7 @@ class CatAmpEnv:
             ramp = (
                 (goal_dist_1d - self.options.arrival_ramp_end_m) / denom
             ).clamp(0.0, 1.0)
-            target_speed_1d = torch.where(
-                self.state.parked,
-                torch.zeros_like(ramp),
-                self.options.target_speed_m_s * ramp,
-            )
+            target_speed_1d = self.options.target_speed_m_s * ramp
             move_weight_1d = (target_speed_1d / 0.20).clamp(0.0, 1.0)
             arrival_blend_1d = 1.0 - move_weight_1d
         else:
@@ -724,11 +710,17 @@ class CatAmpEnv:
         reached_goal_once_out = self.state.reached_goal_once.clone()
 
         no_col = (~obstacle_collision).to(dtype=torch.float32)
-        amp_style_scale = move_weight * no_col
-        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.26).to(
+        dir_xy = aux["guidance"][:, 1, :2]
+        unit_dir_xy = dir_xy / dir_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        proj_speed = (data.root_link_lin_vel_w[:, :2] * unit_dir_xy).sum(dim=-1)
+        forward_gate = (proj_speed / 0.25).clamp(0.15, 1.0)
+        stand_gate = (1.0 - move_weight) * (aux["goal_dist"] <= 0.30).to(
             dtype=torch.float32
         )
-        stand_style_sub = stand_gate * stand_quality * no_col
+        amp_style_scale = (move_weight * forward_gate + stand_gate).clamp(
+            0.0, 1.0
+        ) * no_col
+        stand_style_sub = 0.35 * stand_gate * stand_quality * no_col
 
         fall = (aux["pelvis_z"] < self.options.fall_pelvis_z_m) | (
             data.projected_gravity_b[:, 2] > self.options.fall_gravity_z_max
@@ -744,7 +736,11 @@ class CatAmpEnv:
                 dtype=torch.float32
             )
 
-        amp_valid = (~dones) & (~obstacle_collision) & (move_weight > 0.5)
+        amp_valid = (
+            (~dones)
+            & (~obstacle_collision)
+            & ((move_weight > 0.5) | (stand_gate > 0.5))
+        )
 
         if dones.any():
             reset_ids = torch.nonzero(dones, as_tuple=True)[0]
