@@ -467,7 +467,7 @@ def synthesize_hurdle_clip(
     swings: tuple[list[tuple[int, int]], list[tuple[int, int]]],
     *,
     lift_m: float,
-    pelvis_lift_m: float = 0.015,
+    pelvis_lift_m: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, list[dict]]:
     """Add smooth sin^2 vertical swing lift & level swing foot pitch over bars."""
     n = len(rp)
@@ -547,7 +547,7 @@ def synthesize_step_up_down_clip(
     if dn1 is None or dn2 is None:
         raise ValueError("Not enough alternating swing windows for step-down.")
 
-    def _apply_up(w: tuple[int, int, int]) -> None:
+    def _apply_up(w: tuple[int, int, int], *, raise_pelvis: bool) -> None:
         s, e, side = w
         u = np.linspace(0.0, 1.0, e - s, dtype=np.float32)
         env = np.sin(math.pi * u) ** 2
@@ -558,10 +558,12 @@ def synthesize_step_up_down_clip(
             t_quat[t, side] = _slerp_single(
                 t_quat[t, side], q_yaw, float(0.5 * env[k])
             )
-        rp_out[s:e, 2] += 0.5 * step_h * _smoothstep(u)
-        rp_out[e:, 2] += 0.5 * step_h
+        # Only lift pelvis once the lead foot is planted on +H (during up2).
+        if raise_pelvis:
+            rp_out[s:e, 2] += step_h * _smoothstep(u)
+            rp_out[e:, 2] += step_h
 
-    def _apply_down(w: tuple[int, int, int]) -> None:
+    def _apply_down(w: tuple[int, int, int], *, lower_pelvis: bool) -> None:
         s, e, side = w
         u = np.linspace(0.0, 1.0, e - s, dtype=np.float32)
         env = np.sin(math.pi * u) ** 2
@@ -573,13 +575,15 @@ def synthesize_step_up_down_clip(
             t_quat[t, side] = _slerp_single(
                 t_quat[t, side], q_yaw, float(0.5 * env[k])
             )
-        rp_out[s:e, 2] -= 0.5 * step_h * _smoothstep(u)
-        rp_out[e:, 2] -= 0.5 * step_h
+        # Lower pelvis during dn1 so the lead foot easily reaches ground.
+        if lower_pelvis:
+            rp_out[s:e, 2] -= step_h * _smoothstep(u)
+            rp_out[e:, 2] -= step_h
 
-    _apply_up(up1)
-    _apply_up(up2)
-    _apply_down(dn1)
-    _apply_down(dn2)
+    _apply_up(up1, raise_pelvis=False)
+    _apply_up(up2, raise_pelvis=True)
+    _apply_down(dn1, lower_pelvis=True)
+    _apply_down(dn2, lower_pelvis=False)
 
     jp_out, max_err, mean_err = ik.solve_legs_ik(
         rp_out, rq, jp, t_pos, t_quat, iters=30
