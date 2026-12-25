@@ -49,6 +49,7 @@ from embodied_learning.simulators.mjlab.amp_geometry import (
     record_substep_contacts,
 )
 from embodied_learning.simulators.mjlab.field_traversal import _box_spec
+from embodied_learning.tasks.amp_balance import Parking, balance_terms
 from embodied_learning.tasks.amp_guided_reward import GuidedProgress
 from embodied_learning.tasks.amp_progress import ProgressReward
 from embodied_learning.tasks.cat_amp_reward import (
@@ -92,6 +93,9 @@ class CatAmpEnvOptions:
     v6: bool = False
     balanced_starts: bool = False
     progress_control: bool = False
+    terminal_balance: bool = False
+    parking_strength: float = 1.0
+    stand_fraction: float = 0.0
 
 
 class _AmpFieldState:
@@ -290,6 +294,39 @@ class CatAmpEnv:
             raise ValueError("V6 starts require flat locomotion references.")
         self.device = torch.device(device)
         self.num_envs = self.options.num_envs
+        if self.options.terminal_balance and (
+            not self.options.v6
+            or not self.options.stand_hold_steps
+            or not 0
+            < self.options.park_enter_radius_m
+            <= self.options.goal_radius_m
+            < self.options.park_exit_radius_m
+        ):
+            raise ValueError(
+                "Terminal balance requires v6 with a valid parking zone."
+            )
+        fraction = self.options.stand_fraction
+        n_stand = int(fraction * self.num_envs)
+        if fraction and (
+            not self.options.terminal_balance
+            or guided_bank is None
+            or not 0 < n_stand < self.num_envs
+        ):
+            raise ValueError("Reserve a nonempty subset of guided training slots.")
+        if n_stand:
+            guided_bank.build_stand_pools()
+        self.stand_slots = (
+            torch.arange(self.num_envs, device=self.device)
+            >= self.num_envs - n_stand
+        )
+        self.parking = (
+            Parking(self.num_envs, self.device)
+            if self.options.terminal_balance
+            else None
+        )
+        if self.parking is not None:
+            self.parking.strength = self.options.parking_strength
+            self.parking.full.copy_(self.stand_slots)
         self.obs_dim = AMP_ENV_OBS_DIM
         self.action_dim = AMP_ENV_ACTION_DIM
         allowed = (
@@ -469,6 +506,7 @@ class CatAmpEnv:
             dtype=torch.long,
             device=self.device,
         )
+        self.torso_id = self.robot.body_names.index("torso_link")
         self.foot_body_ids = torch.tensor(
             [
                 self.robot.body_names.index("left_ankle_roll_link"),
@@ -508,8 +546,14 @@ class CatAmpEnv:
             key_body_pos_w=key_pos,
         )
 
+    def _com_xy(self) -> Tensor:
+        """Use the entire robot subtree, in the same frame as foot bounds."""
+        data = self.robot.data
+        xy = data.data.subtree_com[:, data.indexing.root_body_id, :2]
+        return xy - self.native.scene.env_origins[:, :2]
+
     def _query_field_and_obs(
-        self, *, update_latch: bool = True
+        self, *, update_latch: bool = True, expert: bool = False
     ) -> tuple[Tensor, dict[str, Tensor]]:
         data = self.robot.data
         idx = self.ctrl.indices
@@ -546,7 +590,9 @@ class CatAmpEnv:
         q_exp = root_quat.unsqueeze(1).expand(-1, len(G1_BODY_SCHEMA), -1)
         gf_b = quat_rotate_inverse_wxyz(q_exp, guidance)
         geom = self.native.amp_geometry.measure(
-            self.native, self.state.scene_ids, per_foot=self.options.progress_control
+            self.native,
+            self.state.scene_ids,
+            per_foot=self.options.progress_control or self.parking is not None,
         )
         sdf, grad = sample.sdf, sample.sdf_gradient
         if self.options.v6:
@@ -588,6 +634,30 @@ class CatAmpEnv:
             move_weight_1d = torch.ones(self.num_envs, device=self.device)
             arrival_blend_1d = torch.zeros(self.num_envs, device=self.device)
 
+        obs_speed, obs_dist = target_speed_1d, goal_dist
+        if self.parking is not None:
+            direction, alpha, parked = self.parking.command(
+                goal_vec_w,
+                goal_dist_1d,
+                data.root_link_lin_vel_w[:, :2].norm(dim=1),
+                enter=self.options.park_enter_radius_m,
+                leave=self.options.park_exit_radius_m,
+                update=update_latch,
+                expert=expert,
+            )
+            goal_vec_b = quat_rotate_inverse_wxyz(root_quat, direction)
+            # Blend the policy input over 1.6 s. Reward no further movement
+            # toward the center once the robot is inside and slow.
+            obs_speed = target_speed_1d * (1 - alpha)
+            obs_dist = torch.lerp(
+                goal_dist,
+                torch.full_like(goal_dist, self.options.arrival_ramp_end_m),
+                alpha[:, None],
+            )
+            arrival_blend_1d = 1 - move_weight_1d * (1 - alpha)
+            target_speed_1d = target_speed_1d.masked_fill(parked, 0)
+            move_weight_1d = move_weight_1d.masked_fill(parked, 0)
+
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
         obs = torch.cat(
@@ -601,8 +671,8 @@ class CatAmpEnv:
                 sdf_grad_b.reshape(self.num_envs, -1),
                 sdf_clamped,
                 goal_vec_b,
-                target_speed_1d.unsqueeze(-1),
-                goal_dist.clamp(0.0, range_limit),
+                obs_speed.unsqueeze(-1),
+                obs_dist.clamp(0.0, range_limit),
                 arrival_blend_1d.unsqueeze(-1),
                 ground_hm,
                 ceil_hm,
@@ -634,12 +704,24 @@ class CatAmpEnv:
         if bank is None:
             return
         self.reset_phase[ids] = 0
-        slots = ids[torch.rand(len(ids), device=self.device) < self.options.rsi_prob]
+        dedicated = self.stand_slots[ids]
+        ordinary = ids[
+            ~dedicated
+            & (torch.rand(len(ids), device=self.device) < self.options.rsi_prob)
+        ]
+        special = ids[dedicated]
+        slots = torch.cat((ordinary, special))
         if slots.numel() == 0:
             return
-        idx = bank.sample(self.state.scene_ids[slots])
-        bank.write(self, slots, idx)
-        self.reset_phase[slots] = bank.phase[idx]
+        idx = bank.sample(self.state.scene_ids[ordinary])
+        self.reset_phase[ordinary] = bank.phase[idx]
+        offsets = None
+        if special.numel():
+            late, stage, delta = bank.sample_stand(self.state.scene_ids[special])
+            idx = torch.cat((idx, late))
+            offsets = torch.cat((delta.new_zeros(len(ordinary), 4), delta))
+            self.reset_phase[special] = stage + 5
+        bank.write(self, slots, idx, offsets=offsets)
         progress = self.state.progress
         assert isinstance(progress, GuidedProgress)
         progress.reset(slots, self.state.prev_goal_dist[slots])
@@ -653,6 +735,11 @@ class CatAmpEnv:
             geo.entered,
             geo.cleared,
         )
+        # Do not pay a roof-exit bonus for starting beyond the last obstacle.
+        progress.recovered[special] = geo.cleared[special]
+        self.state.reached_goal_once[special] = (
+            self.state.prev_goal_dist[special] <= self.options.goal_radius_m
+        )
 
     def reset(self) -> Tensor:
         self.native.reset()
@@ -661,6 +748,10 @@ class CatAmpEnv:
         if self.guided_bank is not None:
             self.reset_phase = torch.zeros_like(self.step_count)
             self._guided_reset(torch.arange(self.num_envs, device=self.device))
+        if self.parking is not None:
+            self.parking.reset(
+                torch.arange(self.num_envs, device=self.device), self._com_xy()
+            )
         self._last_amp_obs = self._compute_amp_obs()
         obs, _ = self._query_field_and_obs(update_latch=False)
         return obs
@@ -755,6 +846,32 @@ class CatAmpEnv:
             step_top,
             fall,
         )
+        diagnostics = {}
+        if self.parking is not None:
+            com = self._com_xy()
+            com_velocity = (com - self.parking.previous_com) / self.native.step_dt
+            self.parking.previous_com.copy_(com)
+            balance = balance_terms(
+                joint=q,
+                reference=self.parking.reference,
+                torso_quat=data.body_link_quat_w[:, self.torso_id],
+                height=aux["pelvis_z"],
+                com=com,
+                com_velocity=com_velocity,
+                omega=data.root_link_ang_vel_b,
+                bounds=aux["foot_bounds"],
+                contact=feet_contact,
+                distance=aux["goal_dist"],
+                gate=1 - move_weight,
+                open_space=(
+                    (events["amp_context"] == 0) | (events["amp_context"] == 3)
+                )
+                & ~events["under_roof"],
+                goal_radius=self.options.goal_radius_m,
+            )
+            stand_quality = balance.pop("quality")
+            terms["standing_stability"] = (1 - move_weight) * stand_quality
+            diagnostics = balance
         guided = isinstance(progress, GuidedProgress)
         if progress is not None:
             drive, pace_gate, stalled = progress.motion(
@@ -805,6 +922,8 @@ class CatAmpEnv:
             )
         if progress is not None:
             task_reward += extra - 4.0 * fall.float()
+        if self.parking is not None:
+            task_reward -= diagnostics.pop("cost")
         self.state.prev_goal_dist.copy_(aux["goal_dist"])
 
         v_xy_norm = data.root_link_lin_vel_w[:, :2].norm(dim=-1)
@@ -828,6 +947,14 @@ class CatAmpEnv:
             & feet_contact.all(dim=-1)
             & (~obstacle_collision)
         )
+        if self.parking is not None:
+            # Keep the historical evaluation event separately for paired comparisons.
+            settled_now = strict_settled_now & diagnostics.pop("balanced")
+            diagnostics["balanced_now"] = settled_now
+            diagnostics["parked"] = self.parking.active.clone()
+            diagnostics["stand_training"] = self.stand_slots
+            diagnostics["stand_training_fall"] = self.stand_slots & fall
+            diagnostics["stand_training_balanced"] = self.stand_slots & settled_now
         settled_milestone = _advance_stand(
             self.state,
             settled_now & events["safe_progress"],
@@ -856,9 +983,16 @@ class CatAmpEnv:
         amp_style_scale = (move_weight * forward_gate + stand_gate).clamp(
             0.0, 1.0
         ) * no_col
-        stand_style_sub = 0.35 * stand_gate * stand_quality * no_col
+        supplement = 0.08 if self.parking is not None else 0.35
+        stand_style_sub = supplement * stand_gate * stand_quality * no_col
 
         timeout = self.step_count >= self.max_steps
+        if self.options.stand_fraction:
+            truncated = self.stand_slots & (self.step_count >= 300)
+            timeout |= truncated
+            ids = torch.where(truncated & ~fall & ~obstacle_collision)[0]
+            diagnostics["practice_timeout"] = ids
+            diagnostics["practice_final_obs"] = obs[ids]
         if self.options.stand_hold_steps > 0:
             dones = fall | timeout
         else:
@@ -882,6 +1016,8 @@ class CatAmpEnv:
             self._prev_joint_vel[reset_ids] = 0.0
             self.step_count[reset_ids] = 0
             self._guided_reset(reset_ids)
+            if self.parking is not None:
+                self.parking.reset(reset_ids, self._com_xy())
             obs, _ = self._query_field_and_obs(update_latch=False)
 
         self._last_amp_obs = self._compute_amp_obs()
@@ -894,6 +1030,7 @@ class CatAmpEnv:
             "reached_goal": reached_goal,
             "reached_goal_once": reached_goal_once_out,
             **events,
+            **diagnostics,
             "settled_stand": settled_milestone,
             "pelvis_z": aux["pelvis_z"],
             "root_xy": aux["root_xy"],
@@ -909,7 +1046,7 @@ class CatAmpEnv:
             "feet_z": aux["feet_z"],
         }
         if guided:
-            for phase in range(1, 5):
+            for phase in range(1, 8 if self.options.stand_fraction else 5):
                 infos[f"reset_phase_{phase}"] = dones & (self.reset_phase == phase)
         return obs, task_reward, dones, infos
 

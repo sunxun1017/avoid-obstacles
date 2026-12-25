@@ -22,6 +22,7 @@ from embodied_learning.algorithms.amp import (
 )
 from embodied_learning.algorithms.amp_cloning import ActionCloning
 from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES, AmpMotionBank
+from embodied_learning.tasks.amp_balance import parking_schedule
 
 
 class AmpVecEnv(Protocol):
@@ -89,7 +90,12 @@ class _RolloutCounts:
         "lead_foot_clear": "lead_foot_clear",
         "roof_recovery": "roof_recovery",
         "foot_landing": "foot_landing",
-        **{f"reset_phase_{i}": f"reset_phase_{i}" for i in range(1, 5)},
+        **{f"reset_phase_{i}": f"reset_phase_{i}" for i in range(1, 8)},
+        "stand_training": "stand_training_frames",
+        "stand_training_balanced": "stand_training_balanced_frames",
+        "stand_training_fall": "stand_training_falls",
+        "parked": "parked_frames",
+        "balanced_now": "balanced_frames",
         "stalled": "stalled_frames",
     }
 
@@ -415,7 +421,18 @@ def train_amp_ppo(
 
     t_steps = config.rollout_steps
     n_envs = env.num_envs
+    parking = getattr(env, "parking", None)
+    if parking is not None:
+        assert extra_metadata is not None
+        origin = extra_metadata.setdefault("stand_origin", start_iter)
+        parking.strength = parking_schedule(start_iter, origin)
     obs = env.reset()
+    if parking is not None:
+        print(
+            "Initial reset phases",
+            torch.bincount(env.reset_phase, minlength=8).tolist(),
+            flush=True,
+        )
     t0 = time.perf_counter()
     last_metrics: dict[str, float] = {}
 
@@ -470,6 +487,14 @@ def train_amp_ppo(
             if stand_style_sub is not None:
                 style_rew = (style_rew + stand_style_sub).clamp(0.0, 1.0)
             total_rew = disc.combine_rewards(task_rew, style_rew)
+            if "practice_timeout" in infos:
+                # A short practice window is a truncation. Bootstrap before
+                # resetting the slot, never from the next episode's observation.
+                ids = infos["practice_timeout"]
+                if ids.numel():
+                    with torch.no_grad():
+                        x = ac.obs_normalizer.normalize(infos["practice_final_obs"])
+                        total_rew[ids] += config.gamma * ac.critic(x).squeeze(-1)
 
             act_buf[step_idx] = action
             logp_buf[step_idx] = logp
@@ -653,6 +678,13 @@ def train_amp_ppo(
                     "exploration/all_std": float(std_buf.mean()),
                 }
             )
+        if parking is not None:
+            parking.strength = parking_schedule(it + 1, origin)
+            last_metrics["standing/command_mix"] = parking.strength
+            extra_metadata["env_options"] = {
+                **extra_metadata["env_options"],
+                "parking_strength": parking.strength,
+            }
         if cloning is not None:
             last_metrics["bc/replay_mse"] = float(bc_error) / max(n_mb, 1)
         if not all(math.isfinite(v) for v in last_metrics.values()):

@@ -145,6 +145,8 @@ def main() -> None:
             num_envs=1,
             seed=args.seed,
             v6=v6,
+            terminal_balance=saved_env.get("terminal_balance", False),
+            parking_strength=saved_env.get("parking_strength", 1.0),
             fall_pelvis_z_m=saved_env.get("fall_pelvis_z_m", 0.50) if v6 else 0.50,
             **traversal_timing(v6),
         )

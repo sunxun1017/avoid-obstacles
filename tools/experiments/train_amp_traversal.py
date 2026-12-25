@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -269,6 +270,8 @@ def evaluate_policy(
         opts = CatAmpEnvOptions(
             v6=v6,
             balanced_starts=v6,
+            terminal_balance=saved_env.get("terminal_balance", False),
+            parking_strength=saved_env.get("parking_strength", 1.0),
             terminate_on_collision=False,
             num_envs=num_episodes_per_scene,
             seed=seed if v6 else seed + scene_id,
@@ -485,6 +488,12 @@ def main() -> None:
         help="Train-layout control bank for phase resets and BC.",
     )
     parser.add_argument("--bc-steps", type=int, default=None)
+    parser.add_argument(
+        "--stand-fraction",
+        type=float,
+        default=None,
+        help="Reserve a fraction of guided slots for terminal balance on resume.",
+    )
     parser.add_argument("--eval-split", choices=("dev", "blind"))
     parser.add_argument("--episodes-per-scene", type=int, default=16)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -509,7 +518,11 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.mode == "eval":
-        if args.guided_bank or args.bc_steps is not None:
+        if (
+            args.guided_bank
+            or args.bc_steps is not None
+            or args.stand_fraction is not None
+        ):
             parser.error("Guidance is training-only.")
         if args.progress_control is not None:
             parser.error("Progress control is a training option only.")
@@ -595,6 +608,21 @@ def main() -> None:
         if guided
         else 0
     )
+    old_opts = resume_meta.get("env_options", {})
+    stand_fraction = (
+        old_opts.get("stand_fraction", 0.0)
+        if args.stand_fraction is None
+        else args.stand_fraction
+    )
+    if not 0 <= stand_fraction < 1 or (
+        stand_fraction
+        and (
+            not guided or not args.resume or int(args.num_envs * stand_fraction) == 0
+        )
+    ):
+        parser.error("Standing practice requires a subset of guided resume slots.")
+    if old_opts.get("terminal_balance") and not stand_fraction:
+        parser.error("Cannot discard terminal control on resume.")
     if guided and bc_steps < 1:
         parser.error("Use positive BC steps.")
     if args.resume and progress != saved_progress:
@@ -665,6 +693,11 @@ def main() -> None:
         rfi_amplitude_multiplier=0.0,
         noise_level=0.0,
         progress_control=progress,
+        terminal_balance=bool(stand_fraction),
+        parking_strength=old_opts.get("parking_strength", 0.0)
+        if stand_fraction
+        else 1.0,
+        stand_fraction=stand_fraction,
         rsi_prob=0.5,
         rsi_category_weights=(("locomotion", 1.0),),
     )
@@ -730,6 +763,26 @@ def main() -> None:
             cloning = ActionCloning(
                 labels.observations(env), labels.frames[:, 71:], labels.phase
             )
+        source = {}
+        if stand_fraction:
+            source = {
+                "resume": str(args.resume),
+                **(
+                    {"stand_origin": resume_meta["stand_origin"]}
+                    if "stand_origin" in resume_meta
+                    else {}
+                ),
+                "resume_sha256": hashlib.sha256(
+                    args.resume.read_bytes()
+                ).hexdigest(),
+            }
+            print(
+                "Standing practice",
+                source,
+                "slots",
+                int(env.stand_slots.sum()),
+                flush=True,
+            )
         latest = train_amp_ppo(
             env,
             motion_bank,
@@ -741,6 +794,7 @@ def main() -> None:
             init_from=args.init_from,
             git_head=_git_head(),
             extra_metadata={
+                **source,
                 "mode": args.mode,
                 "specialist": args.specialist,
                 "scene_identity": manifest.identity,

@@ -84,6 +84,43 @@ class GuidedBank:
         self.offset = self.length.cumsum(0) - self.length
         self.pool = torch.as_tensor(np.concatenate(pools), device=device)
 
+    def build_stand_pools(self) -> None:
+        """Separate approach, braking and quiet support within each train scene."""
+        gap = self.goals[self.scene, self.goal, 0] - self.frames[:, 0]
+        masks = [
+            (gap > 0.22) & (gap < 0.40),
+            (gap > 0.07) & (gap < 0.20),
+            (gap < 0.055) & (self.frames[:, 7].abs() < 0.02),
+        ]
+        groups = [
+            torch.where((self.scene == scene) & (self.step >= 3) & mask)[0]
+            for scene in range(len(self.goals))
+            for mask in masks
+        ]
+        if not all(len(group) for group in groups):
+            raise ValueError("Missing arrival samples in the training bank.")
+        self.stand_pool = torch.cat(groups)
+        self.stand_length = self.scene.new_tensor([len(group) for group in groups])
+        self.stand_offset = self.stand_length.cumsum(0) - self.stand_length
+
+    def sample_stand(self, scenes: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Draw states with small translation and velocity errors."""
+        stage = torch.randint(3, scenes.shape, device=scenes.device)
+        bucket = scenes * 3 + stage
+        noise = torch.rand((len(scenes), 5), device=scenes.device)
+        idx = self.stand_pool[
+            self.stand_offset[bucket]
+            + (noise[:, 0] * self.stand_length[bucket]).long()
+        ]
+        delta = noise[:, 1:] - 0.5
+        # A rigid horizontal translation preserves the feet and control history.
+        # Resting states include overshoots on both sides of the target center.
+        delta[:, 0] *= torch.where(stage == 2, 0.22, 0.04)
+        delta[:, 1] *= 0.06
+        delta[:, 2] *= 0.18
+        delta[:, 3] *= 0.06
+        return idx, stage, delta
+
     def sample(self, scenes: Tensor) -> Tensor:
         """Draw a phase and then a frame without changing the assigned scene."""
         bucket = scenes * 3 + torch.randint(3, scenes.shape, device=scenes.device)
@@ -100,12 +137,23 @@ class GuidedBank:
             0.0,
         )
 
-    def write(self, env: CatAmpEnv, ids: Tensor, idx: Tensor) -> None:
+    def write(
+        self,
+        env: CatAmpEnv,
+        ids: Tensor,
+        idx: Tensor,
+        *,
+        offsets: Tensor | None = None,
+    ) -> None:
         """Restore the frame after the native action manager has reset its slots."""
         c = env.ctrl
         state = env.state
         frame = self.frames[idx]
         roots = frame[:, :13].clone()
+        if offsets is not None:
+            roots[:, :2] += offsets[:, :2]
+            roots[:, 7:9] += offsets[:, 2:]
+        local_xy = roots[:, :2].clone()
         roots[:, :3] += env.native.scene.env_origins[ids]
         env.robot.write_root_state_to_sim(roots, env_ids=ids)
         env.robot.write_joint_state_to_sim(
@@ -114,9 +162,7 @@ class GuidedBank:
         state.scene_ids[ids] = self.scene[idx]
         state.goal_ids[ids] = self.goal[idx]
         state.goals[ids] = self.goals[self.scene[idx], self.goal[idx]]
-        state.prev_goal_dist[ids] = (state.goals[ids, :2] - frame[:, :2]).norm(
-            dim=-1
-        )
+        state.prev_goal_dist[ids] = (state.goals[ids, :2] - local_xy).norm(dim=-1)
         c.actions[ids] = self.history(idx, 1)
         c.last_actions[ids] = self.history(idx, 2)
         c.last_last_actions[ids] = self.history(idx, 3)
@@ -134,7 +180,7 @@ class GuidedBank:
         for start in range(0, len(self.frames), env.num_envs):
             idx = (ids + start).clamp_max(len(self.frames) - 1)
             self.write(env, ids, idx)
-            obs, _ = env._query_field_and_obs(update_latch=False)
+            obs, _ = env._query_field_and_obs(update_latch=False, expert=True)
             rows.append(obs[: len(self.frames) - start].clone())
         # The caller must reset before collecting any physics transitions.
         result = torch.cat(rows)
