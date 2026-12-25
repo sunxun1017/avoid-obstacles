@@ -20,6 +20,7 @@ def evaluator(monkeypatch):
 @dataclass(frozen=True)
 class _Options:
     compact_obs: bool
+    project_foot_guidance: bool = False
 
 
 def test_first_frame_pair_reconstructs_legacy_input_without_changing_env(evaluator):
@@ -50,14 +51,56 @@ def test_first_frame_pair_reconstructs_legacy_input_without_changing_env(evaluat
     )
 
 
+@pytest.mark.parametrize("compact", [True, False])
+def test_projected_reset_pairs_only_foot_guidance(evaluator, compact):
+    original = _Options(compact_obs=compact, project_foot_guidance=True)
+    legacy = torch.zeros((16, 262))
+    projected = legacy.clone()
+    projected[0, 102:108] = 0.25
+    obs = projected[:, :175] if compact else projected
+    expected = evaluator._hash_tensor(legacy)
+
+    def observe(*, update_latch):
+        assert not update_latch and not env.options.compact_obs
+        return (projected if env.options.project_foot_guidance else legacy), {}
+
+    env = SimpleNamespace(options=original, _query_field_and_obs=observe)
+    checks = evaluator._observation_hashes(env, obs, expected)
+    assert checks["initial_full_262_sha256"] == expected
+    assert checks["initial_policy_full_262_sha256"] == evaluator._hash_tensor(
+        projected
+    )
+    assert checks["initial_foot_guidance_changed_rows"] == 1
+    assert checks["initial_foot_guidance_max_abs_delta"] == 0.25
+    assert env.options is original
+    if compact:
+        with pytest.raises(ValueError, match="common"):
+            evaluator._observation_hashes(env, legacy[:, :175], expected)
+    for index in (101, 108, 261):
+        projected[1, index] = 1
+        with pytest.raises(ValueError, match="outside"):
+            evaluator._observation_hashes(env, obs, expected)
+        projected[1, index] = 0
+        assert env.options is original
+    with pytest.raises(ValueError, match="baseline"):
+        evaluator._observation_hashes(env, obs, evaluator._hash_tensor(projected))
+
+
 def test_dev_conditions_and_fall_thresholds(evaluator):
-    saved = dict(terminal_balance=True, parking_strength=0.2, compact_obs=True)
+    saved = dict(
+        terminal_balance=True,
+        parking_strength=0.2,
+        compact_obs=True,
+        project_foot_guidance=True,
+    )
     for suite, threshold in (("hurdle_step", 0.55), ("roof", 0.50)):
         opts = evaluator._options(suite, saved)
         assert opts.num_envs == 16 and opts.seed == 20261217
         assert opts.episode_length_s == 22 and opts.fall_pelvis_z_m == threshold
         assert opts.terminal_balance and opts.parking_strength == 0.2
-        assert opts.compact_obs and opts.balanced_starts
+        assert (
+            opts.compact_obs and opts.balanced_starts and opts.project_foot_guidance
+        )
         assert not opts.rsi_prob and not opts.random_pd and not opts.noise_level
         assert not opts.random_rfi and not opts.terminate_on_collision
     # Before balance practice, use the same zero-ramp diagnostic as the baseline.
@@ -65,6 +108,7 @@ def test_dev_conditions_and_fall_thresholds(evaluator):
         "roof", dict(terminal_balance=False, parking_strength=1)
     )
     assert pre.parking_strength == 0 and not pre.compact_obs
+    assert not pre.project_foot_guidance
 
 
 def test_summary_keeps_flat_separate_and_all_failures_in_denominators(evaluator):
@@ -95,13 +139,22 @@ def test_pairing_rejects_changed_seed_with_legacy_report(evaluator, tmp_path):
     from dataclasses import asdict
 
     nominal = dict(
-        asdict(evaluator._options("roof", dict(compact_obs=True))),
+        asdict(
+            evaluator._options(
+                "roof", dict(compact_obs=True, project_foot_guidance=True)
+            )
+        ),
         kp_scale=1.0,
         kd_scale=1.0,
         external_pushes=False,
     )
     saved = dict(nominal, parking_strength=0.2)
-    for name in ("compact_obs", "hurdle_fall_pelvis_z_m", "batched_fields"):
+    for name in (
+        "compact_obs",
+        "hurdle_fall_pelvis_z_m",
+        "batched_fields",
+        "project_foot_guidance",
+    ):
         saved.pop(name, None)
     ref = dict(
         specialist="roof",

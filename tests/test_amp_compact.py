@@ -127,3 +127,47 @@ def test_mixed_batch_uses_scene_fall_height(mixed_scenes, monkeypatch) -> None:
         assert obs.shape == (3, 175)
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_grounded_gf_changes_only_the_foot_columns(
+    mixed_scenes, batched, monkeypatch
+) -> None:
+    opts = CatAmpEnvOptions(
+        v6=True, num_envs=3, compact_obs=True, batched_fields=batched
+    )
+    env = CatAmpEnv(*mixed_scenes, device="cpu", options=opts)
+    try:
+        _mixed_reset(env)
+        data = env.robot.data
+        slots = torch.arange(3)[:, None]
+        feet = env.site_ids[3:5]
+        z = torch.tensor([[-0.002, -0.006], [0.04, -0.02], [0.0, -0.003]])
+        sites = data.site_pos_w.clone()
+        sites[slots, feet, 2] = z + env.native.scene.env_origins[:, 2:]
+        original = sites.clone()
+        monkeypatch.setattr(type(data), "site_pos_w", property(lambda _: sites))
+        obs, aux = env._query_field_and_obs(update_latch=False)
+        labels, _ = env._query_field_and_obs(update_latch=False, expert=True)
+        assert torch.equal(obs, labels)
+        assert torch.equal(aux["feet_z"], z)
+        reference = sites[:, feet] - env.native.scene.env_origins[:, None]
+        reference[:, :, 2] = torch.where(z >= -0.01, z.clamp_min(0), z)
+        expected = env.foot_bank.sample(
+            reference, env.state.scene_ids, env.state.goal_ids
+        ).guidance
+        assert torch.equal(aux["guidance"][:, 3:5], expected)
+        assert torch.all(expected[0].norm(dim=-1) > 0)
+        assert not expected[1, 1].any()
+        env.options = replace(opts, project_foot_guidance=False)
+        old, prior = env._query_field_and_obs(update_latch=False)
+        assert not old[0, 102:108].any()
+        assert torch.equal(old[:, :102], obs[:, :102])
+        assert torch.equal(old[:, 108:], obs[:, 108:])
+        assert torch.equal(old[1], obs[1])
+        assert not torch.equal(old[0], obs[0])
+        for key in prior.keys() - {"guidance"}:
+            assert torch.equal(aux[key], prior[key]), key
+        assert torch.equal(data.site_pos_w, original)
+    finally:
+        env.close()

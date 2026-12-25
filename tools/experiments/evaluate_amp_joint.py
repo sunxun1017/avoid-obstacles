@@ -79,24 +79,40 @@ def _hash_tensor(value: torch.Tensor) -> str:
 
 
 def _observation_hashes(env: CatAmpEnv, obs: torch.Tensor, expected: str) -> dict:
-    # Old reports hashed all 262 columns. Restore those columns only for the
-    # reset audit and never send the extra inputs to the compact policy.
+    # Recover full inputs for auditing only. The archived baseline sampled
+    # unprojected foot sites and hashed all 262 columns, including heightmaps.
+    original = env.options
     full = obs
-    if env.options.compact_obs:
-        original = env.options
-        try:
+    try:
+        if original.compact_obs:
             env.options = replace(original, compact_obs=False)
             full, _ = env._query_field_and_obs(update_latch=False)
-        finally:
-            env.options = original
-        if not torch.equal(obs, full[:, :175]):
-            raise ValueError("Mismatch in common 175 input columns.")
-    if full.shape != (N, 262) or _hash_tensor(full) != expected:
+            if not torch.equal(obs, full[:, :175]):
+                raise ValueError("Mismatch in common 175 input columns.")
+        legacy = full
+        if original.project_foot_guidance:
+            env.options = replace(env.options, project_foot_guidance=False)
+            legacy, _ = env._query_field_and_obs(update_latch=False)
+    finally:
+        env.options = original
+    if legacy.shape != (N, 262) or _hash_tensor(legacy) != expected:
         raise ValueError("Reset observation differs from the frozen baseline.")
+    if not torch.equal(full[:, :102], legacy[:, :102]) or not torch.equal(
+        full[:, 108:], legacy[:, 108:]
+    ):
+        raise ValueError(
+            "Observation changed outside foot guidance columns 102:108."
+        )
+    delta = (full[:, 102:108] - legacy[:, 102:108]).abs()
+    if not torch.isfinite(delta).all():
+        raise ValueError("Non-finite foot guidance.")
     return dict(
         initial_observation_sha256=_hash_tensor(obs),
         initial_common_175_sha256=_hash_tensor(obs[:, :175]),
         initial_full_262_sha256=expected,
+        initial_policy_full_262_sha256=_hash_tensor(full),
+        initial_foot_guidance_changed_rows=int(delta.ne(0).any(1).sum()),
+        initial_foot_guidance_max_abs_delta=float(delta.max()),
     )
 
 
@@ -111,6 +127,7 @@ def _options(suite: str, saved: dict) -> CatAmpEnvOptions:
         balanced_starts=True,
         **traversal_timing(True),
         compact_obs=saved.get("compact_obs", False),
+        project_foot_guidance=saved.get("project_foot_guidance", False),
         terminal_balance=True,
         parking_strength=strength,
         stand_hold_steps=150,
@@ -231,9 +248,14 @@ def _baseline(
     ):
         raise ValueError(f"Baseline report checksum mismatch: {path}")
     ref = json.loads(raw)
-    # Compact input and the checkpoint's own parking ramp can differ by design.
-    conditions = dict(nominal)
-    for key in ("compact_obs", "hurdle_fall_pelvis_z_m", "batched_fields"):
+    # Archived reports predate projection and compact observations.
+    conditions = dict(nominal, project_foot_guidance=False, compact_obs=False)
+    for key in (
+        "compact_obs",
+        "hurdle_fall_pelvis_z_m",
+        "batched_fields",
+        "project_foot_guidance",
+    ):
         if key not in ref["nominal_conditions"]:
             conditions.pop(key, None)
     conditions["parking_strength"] = ref["nominal_conditions"]["parking_strength"]
@@ -298,6 +320,7 @@ def main() -> None:
         checkpoint_sha256=hashlib.sha256(raw).hexdigest(),
         iteration=ckpt["completed_iterations"],
         obs_dim=ckpt["obs_dim"],
+        project_foot_guidance=saved.get("project_foot_guidance", False),
         evaluation_head=_git_head(),
         training_seed=ckpt["config"]["seed"],
         git_head=ckpt["git_head"],

@@ -146,6 +146,7 @@ def main() -> None:
             seed=args.seed,
             v6=v6,
             compact_obs=saved_env.get("compact_obs", False),
+            project_foot_guidance=saved_env.get("project_foot_guidance", False),
             hurdle_fall_pelvis_z_m=saved_env.get("hurdle_fall_pelvis_z_m"),
             terminal_balance=saved_env.get("terminal_balance", False),
             parking_strength=saved_env.get("parking_strength", 1.0),

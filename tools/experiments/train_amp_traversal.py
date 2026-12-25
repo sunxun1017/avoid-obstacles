@@ -279,6 +279,7 @@ def evaluate_policy(
             v6=v6,
             balanced_starts=v6,
             compact_obs=_observation_mode(None, ckpt),
+            project_foot_guidance=saved_env.get("project_foot_guidance", False),
             hurdle_fall_pelvis_z_m=saved_env.get("hurdle_fall_pelvis_z_m"),
             terminal_balance=saved_env.get("terminal_balance", False),
             parking_strength=saved_env.get("parking_strength", 1.0),
@@ -607,10 +608,17 @@ def main() -> None:
     args.specialist = args.specialist or "all"
     args.seed = 42 if args.seed is None else args.seed
     v6 = _training_version(args.motion_manifest, args.v6)
+    # Old policies and their normalization statistics saw zero at contact.
+    project_feet = v6
     if args.init_from:
         initial = torch.load(args.init_from, map_location="cpu", weights_only=True)
         checkpoint_v6(initial, expected=v6)
         args.compact_obs = _observation_mode(args.compact_obs, initial)
+        project_feet = (
+            initial.get("extra_metadata", {})
+            .get("env_options", {})
+            .get("project_foot_guidance", False)
+        )
         del initial
     resume_meta = (
         _check_resume(
@@ -649,6 +657,8 @@ def main() -> None:
         else 0
     )
     old_opts = resume_meta.get("env_options", {})
+    if args.resume:
+        project_feet = old_opts.get("project_foot_guidance", False)
     compact_obs = (
         old_opts.get("compact_obs", False) if args.resume else bool(args.compact_obs)
     )
@@ -736,6 +746,7 @@ def main() -> None:
         hurdle_fall_pelvis_z_m=0.55 if joint else None,
         compact_obs=compact_obs,
         batched_fields=joint,
+        project_foot_guidance=project_feet,
         terminate_on_collision=terminate_on_collision,
         random_pd=False,
         random_rfi=False,

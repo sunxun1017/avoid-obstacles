@@ -97,3 +97,24 @@ def test_joint_amp_fields_reject_mismatches():
     fast = BatchedAmpFields(bank, feet)
     with pytest.raises(ValueError, match="outside"):
         fast.sample(torch.zeros(1, 11, 3), torch.tensor([0]), torch.tensor([2]))
+
+
+def test_only_near_ground_feet_are_projected_on_ground_grids() -> None:
+    from embodied_learning.simulators.mjlab.amp_fields import project_foot_sites
+
+    p = torch.full((5, 11, 3), -0.002)
+    p[:, 3:5, 2] = torch.tensor(
+        [
+            [-0.01, -0.0001],
+            [-0.002, -0.002],
+            [-0.011, float("-inf")],
+            [float("nan"), 0.0],
+            [0.1, float("inf")],
+        ]
+    )
+    old = p.clone()
+    expected = p.clone()
+    expected[0, 3:5, 2] = 0.0
+    actual = project_foot_sites(p, torch.tensor([True, False, True, True, True]))
+    torch.testing.assert_close(actual, expected, equal_nan=True, rtol=0, atol=0)
+    torch.testing.assert_close(p, old, equal_nan=True, rtol=0, atol=0)

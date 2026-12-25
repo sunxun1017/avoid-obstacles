@@ -10,6 +10,20 @@ from torch import Tensor
 from embodied_learning.tasks.field_assets import FieldBank
 
 
+def project_foot_sites(positions: Tensor, ground_grid: Tensor) -> Tensor:
+    """Return v6 field queries with shallow sole penetration mapped to z=0.
+
+    G1 foot sites sit about 2 mm below the collision soles. Allow up to
+    1 cm including contact compliance, only on grids starting at ground.
+    Keep invalid points, deeper excursions and all other sites unchanged.
+    """
+    result = positions.clone()
+    z = positions[:, 3:5, 2]
+    contact = ground_grid[:, None] & (z >= -0.01) & (z < 0)
+    result[:, 3:5, 2] = torch.where(contact, 0.0, z)
+    return result
+
+
 class BatchedAmpFields:
     """Stack only the field components used by the AMP environment."""
 

@@ -43,7 +43,10 @@ from embodied_learning.simulators.mjlab.amp_control import (
     AMP_DEFAULT_JOINTS,
     WholeBodyAmpActionCfg,
 )
-from embodied_learning.simulators.mjlab.amp_fields import BatchedAmpFields
+from embodied_learning.simulators.mjlab.amp_fields import (
+    BatchedAmpFields,
+    project_foot_sites,
+)
 from embodied_learning.simulators.mjlab.amp_geometry import (
     AmpContacts,
     AmpGeometry,
@@ -101,6 +104,7 @@ class CatAmpEnvOptions:
     compact_obs: bool = False
     batched_fields: bool = False
     hurdle_fall_pelvis_z_m: float | None = None
+    project_foot_guidance: bool = True
 
     @property
     def obs_dim(self) -> int:
@@ -509,6 +513,9 @@ class CatAmpEnv:
             )
             for goals in bank.fields
         )
+        self.ground_grid = torch.tensor(
+            [scene.origin[2] == 0.0 for scene in manifest.scenes], device=self.device
+        )
         self.foot_bank = FieldBank(
             fields=foot_fields,
             identity=bank.identity,
@@ -587,9 +594,16 @@ class CatAmpEnv:
         idx = self.ctrl.indices
         origins = self.native.scene.env_origins
         site_pos_local = data.site_pos_w[:, self.site_ids] - origins.unsqueeze(1)
+        # Only v6 replaces foot SDF and gradients with physical geometry below.
+        # Keep the true positions for rewards, contact and clearance measures.
+        query = site_pos_local
+        if self.options.v6 and self.options.project_foot_guidance:
+            query = project_foot_sites(
+                site_pos_local, self.ground_grid[self.state.scene_ids]
+            )
         if self.options.batched_fields:
             sdf, grad, guidance = self.batched_fields.sample(
-                site_pos_local, self.state.scene_ids, self.state.goal_ids
+                query, self.state.scene_ids, self.state.goal_ids
             )
         else:
             sample = self.state.bank.sample(
@@ -599,7 +613,7 @@ class CatAmpEnv:
                 source=False,
             )
             foot_sample = self.foot_bank.sample(
-                site_pos_local[:, 3:5],
+                query[:, 3:5],
                 self.state.scene_ids,
                 self.state.goal_ids,
                 source=False,
