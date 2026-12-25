@@ -117,6 +117,7 @@ class VoxelHeightmapBank:
         scenes: tuple[FieldScene, ...] | None = None,
         low_z_cutoff_m: float = 0.60,
         open_ceiling_m: float = 2.0,
+        batched: bool = False,
     ) -> None:
         if not fields:
             raise ValueError("VoxelHeightmapBank requires at least one field.")
@@ -177,6 +178,15 @@ class VoxelHeightmapBank:
             self.ground_grids.append(ground_h.contiguous())
             self.ceil_grids.append(ceil_h.contiguous())
 
+        # Joint training uses the same grid for all layouts. Gather each row
+        # directly, avoiding a GPU synchronization per scene and per query.
+        self.batched = batched
+        if batched:
+            if len(set(self.origins_xy)) != 1 or len(set(self.voxel_sizes)) != 1:
+                raise ValueError("Batched height queries need one XY grid.")
+            self.ground_stack = torch.stack(self.ground_grids)
+            self.ceil_stack = torch.stack(self.ceil_grids)
+
         self.ground_offsets = _grid_offsets(GROUND_DX, GROUND_DY, self.device)
         self.ceil_offsets = _grid_offsets(CEIL_DX, CEIL_DY, self.device)
         self.foot_ahead_dx = torch.tensor(
@@ -190,36 +200,41 @@ class VoxelHeightmapBank:
     def _sample_2d(
         self, grids: list[Tensor], points_xy: Tensor, scene_ids: Tensor
     ) -> Tensor:
+        if self.batched:
+            stack = (
+                self.ground_stack if grids is self.ground_grids else self.ceil_stack
+            )
+            return self._bilinear(stack, points_xy, 0, scene_ids[:, None])
         batch, num_pts, _ = points_xy.shape
         out = torch.zeros((batch, num_pts), dtype=torch.float32, device=self.device)
         for scene_id, grid in enumerate(grids):
             sel = torch.nonzero(scene_ids == scene_id, as_tuple=True)[0]
-            if sel.numel() == 0:
-                continue
-            ox, oy = self.origins_xy[scene_id]
-            vs = self.voxel_sizes[scene_id]
-            nx, ny = grid.shape
-            pts = points_xy[sel]
-            ix = ((pts[..., 0] - ox) / vs).clamp(0.0, nx - 1.0001)
-            iy = ((pts[..., 1] - oy) / vs).clamp(0.0, ny - 1.0001)
-            x0 = ix.long()
-            y0 = iy.long()
-            x1 = (x0 + 1).clamp_max(nx - 1)
-            y1 = (y0 + 1).clamp_max(ny - 1)
-            fx = ix - x0.to(ix.dtype)
-            fy = iy - y0.to(iy.dtype)
-            v00 = grid[x0, y0]
-            v10 = grid[x1, y0]
-            v01 = grid[x0, y1]
-            v11 = grid[x1, y1]
-            interp = (
-                v00 * (1.0 - fx) * (1.0 - fy)
-                + v10 * fx * (1.0 - fy)
-                + v01 * (1.0 - fx) * fy
-                + v11 * fx * fy
-            )
-            out[sel] = interp
+            if sel.numel():
+                out[sel] = self._bilinear(
+                    grid.unsqueeze(0), points_xy[sel], scene_id, 0
+                )
         return out
+
+    def _bilinear(
+        self, grids: Tensor, pts: Tensor, grid_id: int, rows: Tensor | int
+    ) -> Tensor:
+        ox, oy = self.origins_xy[grid_id]
+        vs = self.voxel_sizes[grid_id]
+        nx, ny = grids.shape[-2:]
+        ix = ((pts[..., 0] - ox) / vs).clamp(0.0, nx - 1.0001)
+        iy = ((pts[..., 1] - oy) / vs).clamp(0.0, ny - 1.0001)
+        x0 = ix.long()
+        y0 = iy.long()
+        x1 = (x0 + 1).clamp_max(nx - 1)
+        y1 = (y0 + 1).clamp_max(ny - 1)
+        fx = ix - x0.to(ix.dtype)
+        fy = iy - y0.to(iy.dtype)
+        return (
+            grids[rows, x0, y0] * (1.0 - fx) * (1.0 - fy)
+            + grids[rows, x1, y0] * fx * (1.0 - fy)
+            + grids[rows, x0, y1] * (1.0 - fx) * fy
+            + grids[rows, x1, y1] * fx * fy
+        )
 
     def _unit_heading(self, heading_xy: Tensor) -> Tensor:
         norm = heading_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)

@@ -145,11 +145,15 @@ def main() -> None:
             num_envs=1,
             seed=args.seed,
             v6=v6,
+            compact_obs=saved_env.get("compact_obs", False),
+            hurdle_fall_pelvis_z_m=saved_env.get("hurdle_fall_pelvis_z_m"),
             terminal_balance=saved_env.get("terminal_balance", False),
             parking_strength=saved_env.get("parking_strength", 1.0),
             fall_pelvis_z_m=saved_env.get("fall_pelvis_z_m", 0.50) if v6 else 0.50,
             **traversal_timing(v6),
         )
+        if actor.obs_dim != new_opts.obs_dim:
+            raise ValueError("Checkpoint width and observation settings disagree.")
         if opts is not None and new_opts != opts:
             raise ValueError(
                 "Cannot hot-swap checkpoints with different environments."

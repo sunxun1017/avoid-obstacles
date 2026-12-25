@@ -8,6 +8,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import zipfile
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
@@ -45,6 +46,13 @@ from embodied_learning.tasks.field_assets import (
 
 
 def _git_head() -> str:
+    """Identify the source checkout or the immutable git-archive ZIP in use."""
+    if CODE.is_file() and zipfile.is_zipfile(CODE):
+        with zipfile.ZipFile(CODE) as archive:
+            revision = archive.comment.decode("ascii")
+        if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+            raise ValueError("Expected a commit ID in the Git archive comment.")
+        return revision
     return (
         subprocess.check_output(["git", "-C", str(CODE), "rev-parse", "HEAD"])
         .decode("utf-8")
@@ -270,6 +278,8 @@ def evaluate_policy(
         opts = CatAmpEnvOptions(
             v6=v6,
             balanced_starts=v6,
+            compact_obs=_observation_mode(None, ckpt),
+            hurdle_fall_pelvis_z_m=saved_env.get("hurdle_fall_pelvis_z_m"),
             terminal_balance=saved_env.get("terminal_balance", False),
             parking_strength=saved_env.get("parking_strength", 1.0),
             terminate_on_collision=False,
@@ -447,11 +457,33 @@ def _check_v6_bank(
         print("No step demonstrations. Step contexts will use locomotion.")
 
 
+def _observation_mode(requested: bool | None, ckpt: dict | None) -> bool:
+    """Keep the checkpoint's input contract on evaluation and training restarts."""
+    if ckpt is None:
+        return bool(requested)
+    opts = ckpt.get("extra_metadata", {}).get("env_options", {})
+    compact = opts.get("compact_obs", False)
+    width = CatAmpEnvOptions(compact_obs=compact).obs_dim
+    if ckpt.get("obs_dim", width) != width:
+        raise ValueError("Checkpoint observation width disagrees with metadata.")
+    if requested is not None and compact != requested:
+        raise ValueError(
+            "Cannot change the observation layout of an existing model."
+        )
+    return compact
+
+
 def _check_resume(
-    path: Path, v6: bool, motion_path: Path, specialist: str, include_steps: bool
+    path: Path,
+    v6: bool,
+    motion_path: Path,
+    specialist: str,
+    include_steps: bool,
+    compact_obs: bool | None = None,
 ) -> dict:
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     checkpoint_v6(ckpt, expected=v6)
+    _observation_mode(compact_obs, ckpt)
     meta = ckpt.get("extra_metadata", {})
     if (
         meta.get("specialist", specialist) != specialist
@@ -486,6 +518,12 @@ def main() -> None:
         "--guided-bank",
         type=Path,
         help="Train-layout control bank for phase resets and BC.",
+    )
+    parser.add_argument(
+        "--compact-obs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use the first 175 inputs only. Infer from saved models on restart.",
     )
     parser.add_argument("--bc-steps", type=int, default=None)
     parser.add_argument(
@@ -529,6 +567,7 @@ def main() -> None:
         if args.checkpoint is None:
             raise ValueError("--checkpoint is required in eval mode.")
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+        _observation_mode(args.compact_obs, ckpt)
         v6 = checkpoint_v6(ckpt, expected=args.v6)
         meta = ckpt.get("extra_metadata", {})
         split = args.eval_split or ("dev" if v6 else "blind")
@@ -569,10 +608,10 @@ def main() -> None:
     args.seed = 42 if args.seed is None else args.seed
     v6 = _training_version(args.motion_manifest, args.v6)
     if args.init_from:
-        checkpoint_v6(
-            torch.load(args.init_from, map_location="cpu", weights_only=True),
-            expected=v6,
-        )
+        initial = torch.load(args.init_from, map_location="cpu", weights_only=True)
+        checkpoint_v6(initial, expected=v6)
+        args.compact_obs = _observation_mode(args.compact_obs, initial)
+        del initial
     resume_meta = (
         _check_resume(
             args.resume,
@@ -580,6 +619,7 @@ def main() -> None:
             args.motion_manifest,
             args.specialist,
             args.include_steps,
+            args.compact_obs,
         )
         if args.resume
         else {}
@@ -609,6 +649,9 @@ def main() -> None:
         else 0
     )
     old_opts = resume_meta.get("env_options", {})
+    compact_obs = (
+        old_opts.get("compact_obs", False) if args.resume else bool(args.compact_obs)
+    )
     stand_fraction = (
         old_opts.get("stand_fraction", 0.0)
         if args.stand_fraction is None
@@ -627,8 +670,11 @@ def main() -> None:
         parser.error("Use positive BC steps.")
     if args.resume and progress != saved_progress:
         parser.error("Cannot change progress control on resume.")
-    if progress and (not v6 or args.include_steps or args.specialist == "all"):
-        parser.error("Progress control requires one v6 specialist without steps.")
+    if progress and (not v6 or args.include_steps):
+        parser.error("Progress control requires v6 without steps.")
+    joint = progress and args.specialist == "all"
+    if joint and not guided:
+        parser.error("Joint progress control requires the combined guided bank.")
     terminate_on_collision = _collision_termination(
         v6, args.terminate_on_collision, resume_meta
     )
@@ -687,6 +733,9 @@ def main() -> None:
         **traversal_timing(v6),
         stand_hold_steps=150,
         fall_pelvis_z_m=fall_pelvis_z,
+        hurdle_fall_pelvis_z_m=0.55 if joint else None,
+        compact_obs=compact_obs,
+        batched_fields=joint,
         terminate_on_collision=terminate_on_collision,
         random_pd=False,
         random_rfi=False,

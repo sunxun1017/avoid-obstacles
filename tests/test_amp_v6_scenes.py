@@ -76,6 +76,18 @@ def test_legacy_layout_and_opt_in_steps(cli, tmp_path):
     assert any("step" in s.id for s in load_scene_manifest(v6).scenes)
 
 
+@pytest.mark.parametrize("compact, width", [(False, 262), (True, 175)])
+def test_observation_contract_conserved_on_resume(cli, compact, width):
+    opts = {"compact_obs": True} if compact else {}
+    ckpt = {"extra_metadata": {"env_options": opts}, "obs_dim": width}
+    assert cli._observation_mode(None, ckpt) is compact
+    assert cli._observation_mode(compact, ckpt) is compact
+    with pytest.raises(ValueError, match="observation layout"):
+        cli._observation_mode(not compact, ckpt)
+    with pytest.raises(ValueError, match="width"):
+        cli._observation_mode(None, {**ckpt, "obs_dim": 176})
+
+
 def test_v6_bank_and_resume_contracts(cli, tmp_path):
     bank = tmp_path / "manifest.json"
     bank.write_text(json.dumps({"clips": [{"source": "g1_scene_v6"}]}))
@@ -239,6 +251,19 @@ def test_physical_heightmaps_disambiguate_identical_voxels():
     torch.testing.assert_close(
         ceiling.amin(-1), torch.tensor([2, 2, 2, 2, 1.18, 1.19])
     )
+    packed = VoxelHeightmapBank(fields, scenes=scenes, batched=True)
+    order = torch.tensor([1, 2, 0, 3, 5, 1, 4, 3, 4, 0])
+    generator = torch.Generator().manual_seed(42)
+    xy = torch.randn(len(order), 2, generator=generator)
+    facing = torch.randn(len(order), 2, generator=generator)
+    for method, points in [
+        ("sample_local_maps", xy),
+        ("sample_foot_obstacle_height", torch.stack([xy, -xy], dim=1)),
+    ]:
+        ref = getattr(bank, method)(points, facing, order)
+        actual = getattr(packed, method)(points, facing, order)
+        for a, b in zip(ref, actual, strict=True):
+            assert torch.equal(a, b)
     under, _ = bank.sample_foot_obstacle_height(torch.zeros(6, 2, 2), heading, ids)
     torch.testing.assert_close(under[:, 0], ground.amax(-1))
 

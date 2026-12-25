@@ -43,6 +43,7 @@ from embodied_learning.simulators.mjlab.amp_control import (
     AMP_DEFAULT_JOINTS,
     WholeBodyAmpActionCfg,
 )
+from embodied_learning.simulators.mjlab.amp_fields import BatchedAmpFields
 from embodied_learning.simulators.mjlab.amp_geometry import (
     AmpContacts,
     AmpGeometry,
@@ -62,6 +63,7 @@ from embodied_learning.tasks.cat_amp_reward import (
 )
 from embodied_learning.tasks.field_assets import FieldBank
 
+AMP_COMPACT_OBS_DIM = 175
 AMP_ENV_OBS_DIM = 262
 AMP_ENV_ACTION_DIM = 29
 
@@ -96,6 +98,14 @@ class CatAmpEnvOptions:
     terminal_balance: bool = False
     parking_strength: float = 1.0
     stand_fraction: float = 0.0
+    compact_obs: bool = False
+    batched_fields: bool = False
+    hurdle_fall_pelvis_z_m: float | None = None
+
+    @property
+    def obs_dim(self) -> int:
+        """Return the common actor, critic and demonstration input width."""
+        return AMP_COMPACT_OBS_DIM if self.compact_obs else AMP_ENV_OBS_DIM
 
 
 class _AmpFieldState:
@@ -327,7 +337,7 @@ class CatAmpEnv:
         if self.parking is not None:
             self.parking.strength = self.options.parking_strength
             self.parking.full.copy_(self.stand_slots)
-        self.obs_dim = AMP_ENV_OBS_DIM
+        self.obs_dim = self.options.obs_dim
         self.action_dim = AMP_ENV_ACTION_DIM
         allowed = (
             allowed_scenes
@@ -469,10 +479,23 @@ class CatAmpEnv:
 
         self.native = _NativeAmpEnv()
         self.state = state
+        # Keep the two specialists' fall criteria when their scenes share a batch.
+        self.fall_heights = None
+        if self.options.hurdle_fall_pelvis_z_m is not None:
+            boxes = self.native.amp_geometry.boxes
+            valid = boxes[..., 3] > 0
+            low = (boxes[..., 2] - boxes[..., 5]) <= 0.60
+            hurdle = (valid & low).any(dim=1) & ~state.is_step_scene_lut
+            self.fall_heights = torch.where(
+                hurdle,
+                self.options.hurdle_fall_pelvis_z_m,
+                self.options.fall_pelvis_z_m,
+            )
         self.heightmap_bank = VoxelHeightmapBank(
             tuple(goals[0] for goals in bank.fields),
             device=self.device,
             scenes=manifest.scenes if self.options.v6 else None,
+            batched=self.options.batched_fields,
         )
         foot_fields = tuple(
             tuple(
@@ -493,6 +516,11 @@ class CatAmpEnv:
             source_profile=bank.source_profile,
             cache_identity=bank.cache_identity,
             source_interpolation=bank.source_interpolation,
+        )
+        self.batched_fields = (
+            BatchedAmpFields(bank, self.foot_bank)
+            if self.options.batched_fields
+            else None
         )
         self.robot = self.native.scene["robot"]
         self.ctrl = self.native.amp_controller
@@ -559,17 +587,26 @@ class CatAmpEnv:
         idx = self.ctrl.indices
         origins = self.native.scene.env_origins
         site_pos_local = data.site_pos_w[:, self.site_ids] - origins.unsqueeze(1)
-        sample = self.state.bank.sample(
-            site_pos_local, self.state.scene_ids, self.state.goal_ids, source=False
-        )
-        foot_sample = self.foot_bank.sample(
-            site_pos_local[:, 3:5],
-            self.state.scene_ids,
-            self.state.goal_ids,
-            source=False,
-        )
-        guidance = sample.guidance.clone()
-        guidance[:, 3:5] = foot_sample.guidance
+        if self.options.batched_fields:
+            sdf, grad, guidance = self.batched_fields.sample(
+                site_pos_local, self.state.scene_ids, self.state.goal_ids
+            )
+        else:
+            sample = self.state.bank.sample(
+                site_pos_local,
+                self.state.scene_ids,
+                self.state.goal_ids,
+                source=False,
+            )
+            foot_sample = self.foot_bank.sample(
+                site_pos_local[:, 3:5],
+                self.state.scene_ids,
+                self.state.goal_ids,
+                source=False,
+            )
+            guidance = sample.guidance.clone()
+            guidance[:, 3:5] = foot_sample.guidance
+            sdf, grad = sample.sdf, sample.sdf_gradient
         root_quat = data.root_link_quat_w
         root_pos_local = data.root_link_pos_w - origins
 
@@ -580,9 +617,7 @@ class CatAmpEnv:
             1e-6
         )
 
-        ground_hm, ceil_hm = self.heightmap_bank.sample_local_maps(
-            root_pos_local[:, :2], heading_xy, self.state.scene_ids
-        )
+        # Foot clearance is a reward input even when maps are hidden from the policy.
         foot_under_h, foot_ahead_h = self.heightmap_bank.sample_foot_obstacle_height(
             site_pos_local[:, 3:5, :2], heading_xy, self.state.scene_ids
         )
@@ -594,7 +629,6 @@ class CatAmpEnv:
             self.state.scene_ids,
             per_foot=self.options.progress_control or self.parking is not None,
         )
-        sdf, grad = sample.sdf, sample.sdf_gradient
         if self.options.v6:
             sdf, grad = sdf.clone(), grad.clone()
             sdf[:, 0], sdf[:, 3:5] = geom["head_sdf"], geom["feet_sdf"]
@@ -660,25 +694,25 @@ class CatAmpEnv:
 
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
-        obs = torch.cat(
-            [
-                data.root_link_ang_vel_b,
-                data.projected_gravity_b,
-                q_rel,
-                dq,
-                self.ctrl.actions,
-                gf_b.reshape(self.num_envs, -1),
-                sdf_grad_b.reshape(self.num_envs, -1),
-                sdf_clamped,
-                goal_vec_b,
-                obs_speed.unsqueeze(-1),
-                obs_dist.clamp(0.0, range_limit),
-                arrival_blend_1d.unsqueeze(-1),
-                ground_hm,
-                ceil_hm,
-            ],
-            dim=-1,
-        )
+        features = [
+            data.root_link_ang_vel_b,
+            data.projected_gravity_b,
+            q_rel,
+            dq,
+            self.ctrl.actions,
+            gf_b.reshape(self.num_envs, -1),
+            sdf_grad_b.reshape(self.num_envs, -1),
+            sdf_clamped,
+            goal_vec_b,
+            obs_speed.unsqueeze(-1),
+            obs_dist.clamp(0.0, range_limit),
+        ]
+        if not self.options.compact_obs:
+            ground_hm, ceil_hm = self.heightmap_bank.sample_local_maps(
+                root_pos_local[:, :2], heading_xy, self.state.scene_ids
+            )
+            features.extend((arrival_blend_1d.unsqueeze(-1), ground_hm, ceil_hm))
+        obs = torch.cat(features, dim=-1)
         aux = {
             **geom,
             "root_xy": root_pos_local[:, :2],
@@ -836,7 +870,12 @@ class CatAmpEnv:
             terms["action_rate"] *= 0.5
         stand_quality = compute_standing_quality(rew_inputs)
         self._prev_joint_vel.copy_(dq)
-        fall = (aux["pelvis_z"] < self.options.fall_pelvis_z_m) | (
+        fall_height = (
+            self.options.fall_pelvis_z_m
+            if self.fall_heights is None
+            else self.fall_heights[self.state.scene_ids]
+        )
+        fall = (aux["pelvis_z"] < fall_height) | (
             data.projected_gravity_b[:, 2] > self.options.fall_gravity_z_max
         )
         events = self.native.amp_geometry.advance(
