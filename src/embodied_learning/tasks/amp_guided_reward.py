@@ -42,7 +42,8 @@ class GuidedProgress(ProgressReward):
         rear, front, sole = bounds.unbind(-1)
         beyond = rear[:, None, :] > high[..., 0:1]
         past = bar[..., None] & beyond
-        entered[ids] = (roof & (head_rear[:, None] >= low[..., 0])).any(1)
+        past_entry = roof & (head_rear[:, None] >= low[..., 0])
+        entered[ids] = past_entry if entered.ndim == 2 else past_entry.any(1)
         cleared[ids] = past.all(2) | (roof & (head_rear[:, None] > high[..., 0]))
         self.lead[ids] = past.any(2)
         self.landed[ids] = past & (sole[:, None, :] < 0.02)
@@ -156,13 +157,21 @@ class GuidedProgress(ProgressReward):
         ready = (
             roof & cleared & (x[:, None] > high[..., 0]) & planted & stable[:, None]
         )
+        # Boxes are sorted along the route. Do not pay for a missed recovery
+        # under the next obstacle or batch two roof exits into one later stand.
+        ready[:, :-1] &= ~valid[:, 1:] | (
+            (x[:, None] < low[:, 1:, 0]) & ~cleared[:, 1:]
+        )
         self.hold = torch.where(ready, self.hold + 1, 0)
         recovered = (self.hold >= 15) & ~self.recovered
         self.recovered |= recovered
         # Reduce the old head-exit bonus (1.5). The torso-progress
         # term is replaced by the advance of the foremost foot.
         clearance = events["cleared_count"]
-        head_pass = clearance * roof.any(1)
+        head_pass = events.get("cleared_roof_count")
+        if head_pass is None:
+            # Older event records only cover homogeneous scenes.
+            head_pass = clearance * (roof & cleared).any(1)
         effort = (
             2.0 * delta.sum((1, 2))
             + 0.8 * swung

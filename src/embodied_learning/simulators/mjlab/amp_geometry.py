@@ -147,10 +147,10 @@ class AmpGeometry:
         self.step_lut = step_lut
         self.hit = torch.zeros(native.num_envs, dtype=torch.bool, device=device)
         self.stepped = torch.zeros_like(self.hit)
-        self.entered = torch.zeros_like(self.hit)
         self.cleared = torch.zeros(
             (native.num_envs, count), dtype=torch.bool, device=device
         )
+        self.entered = torch.zeros_like(self.cleared)
         self.bypassed = torch.zeros_like(self.cleared)
 
     def reset(self, ids: Tensor) -> None:
@@ -255,13 +255,14 @@ class AmpGeometry:
         self.hit |= collision
         self.stepped |= step_top
         safe = ~(self.hit | fall | self.bypassed.any(dim=1))
+        # Each roof requires its own safe full-head entry before clearance.
         inside = (
             roof & overlap & aligned & (rear >= lo[..., 0]) & (front <= hi[..., 0])
-        ).any(dim=1)
-        entered = inside & safe & ~self.entered
+        )
+        entered = inside & safe[:, None] & ~self.entered
         self.entered |= entered
         passed = (rear > hi[..., 0]) & valid & safe[:, None]
-        passed &= (~roof | self.entered[:, None]) & (~step | self.stepped)[:, None]
+        passed &= (~roof | self.entered) & (~step | self.stepped)[:, None]
         fresh = passed & ~self.cleared
         self.cleared |= passed
         roof_style, low_style = motion_window(
@@ -276,10 +277,11 @@ class AmpGeometry:
         context = torch.where(aux["move_weight"] < 0.5, 3, context)
         return dict(
             amp_context=context.long(),
-            entered_roof=entered,
+            entered_roof=entered.any(dim=1),
             under_roof=(overlap & aligned & roof).any(dim=1),
             cleared_first_obstacle=fresh[:, 0].clone(),
             cleared_obstacle=fresh.any(dim=1) & (self.cleared | ~valid).all(dim=1),
             cleared_count=fresh.sum(dim=1),
+            cleared_roof_count=(fresh & roof).sum(dim=1),
             safe_progress=safe,
         )

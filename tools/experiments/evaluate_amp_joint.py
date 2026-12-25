@@ -258,6 +258,8 @@ def _baseline(
     ):
         if key not in ref["nominal_conditions"]:
             conditions.pop(key, None)
+    if "grouped" not in ref["nominal_conditions"] and not conditions.get("grouped"):
+        conditions.pop("grouped", None)
     conditions["parking_strength"] = ref["nominal_conditions"]["parking_strength"]
     if (
         ref["specialist"] != suite

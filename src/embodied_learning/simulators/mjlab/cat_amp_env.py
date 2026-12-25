@@ -27,6 +27,7 @@ from embodied_learning.data.amp_features import (
     quat_rotate_inverse_wxyz,
     quat_rotate_wxyz,
 )
+from embodied_learning.data.amp_groups import TrainingGroups
 from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank
 from embodied_learning.data.field_scenes import SceneManifest
@@ -102,6 +103,7 @@ class CatAmpEnvOptions:
     parking_strength: float = 1.0
     stand_fraction: float = 0.0
     compact_obs: bool = False
+    grouped: bool = False
     batched_fields: bool = False
     hurdle_fall_pelvis_z_m: float | None = None
     project_foot_guidance: bool = True
@@ -130,6 +132,7 @@ class _AmpFieldState:
         self.manifest = manifest
         self.bank = bank
         self.allowed = allowed
+        self.groups: TrainingGroups | None = None
         self.balanced_starts = balanced_starts
         self.motion_bank = motion_bank
         self.rsi_prob = rsi_prob
@@ -164,8 +167,11 @@ def _reset_amp_scene(env: Any, env_ids: Tensor | None) -> None:
     if env_ids is None:
         env_ids = torch.arange(env.num_envs, device=env.device)
     count = len(env_ids)
-    allowed = torch.tensor(state.allowed, device=env.device, dtype=torch.int64)
-    selected = allowed[torch.randint(len(allowed), (count,), device=env.device)]
+    if state.groups is None:
+        allowed = torch.tensor(state.allowed, device=env.device, dtype=torch.int64)
+        selected = allowed[torch.randint(len(allowed), (count,), device=env.device)]
+    else:
+        selected = state.groups.draw(env_ids)
     state.scene_ids[env_ids] = selected
 
     robot = env.scene["robot"]
@@ -292,9 +298,24 @@ class CatAmpEnv:
     ) -> None:
         self.options = options or CatAmpEnvOptions()
         self.guided_bank = guided_bank
+        expert_manifest = manifest
+        if self.options.grouped:
+            if (
+                guided_bank is None
+                or not self.options.compact_obs
+                or not self.options.v6
+                or allowed_scenes is not None
+                or self.options.stand_fraction != 0.125
+            ):
+                raise ValueError(
+                    "Expected compact guided training with grouped resets."
+                )
+            expert_manifest = SceneManifest(
+                manifest.scenes[: len(guided_bank.goals)]
+            )
         if guided_bank is not None and (
             not self.options.progress_control
-            or guided_bank.identity != manifest.identity
+            or guided_bank.identity != expert_manifest.identity
         ):
             raise ValueError("Guidance requires matching progress-control scenes.")
         if (
@@ -462,6 +483,16 @@ class CatAmpEnv:
             rsi_category_weights=self.options.rsi_category_weights,
             balanced_starts=self.options.balanced_starts,
         )
+
+        if self.options.grouped:
+            assert guided_bank is not None
+            guided_bank.build_recovery_pools()
+            state.groups = TrainingGroups(
+                manifest, len(expert_manifest.scenes), self.num_envs, self.device
+            )
+            self.stand_slots = state.groups.standing
+            assert self.parking is not None
+            self.parking.full.copy_(self.stand_slots)
 
         if self.options.progress_control:
             if not self.options.v6 or any("step" in s.id for s in manifest.scenes):
@@ -752,23 +783,36 @@ class CatAmpEnv:
         if bank is None:
             return
         self.reset_phase[ids] = 0
-        dedicated = self.stand_slots[ids]
-        ordinary = ids[
-            ~dedicated
-            & (torch.rand(len(ids), device=self.device) < self.options.rsi_prob)
-        ]
-        special = ids[dedicated]
-        slots = torch.cat((ordinary, special))
-        if slots.numel() == 0:
-            return
-        idx = bank.sample(self.state.scene_ids[ordinary])
-        self.reset_phase[ordinary] = bank.phase[idx]
-        offsets = None
-        if special.numel():
-            late, stage, delta = bank.sample_stand(self.state.scene_ids[special])
-            idx = torch.cat((idx, late))
-            offsets = torch.cat((delta.new_zeros(len(ordinary), 4), delta))
-            self.reset_phase[special] = stage + 5
+        groups = self.state.groups
+        if groups is not None:
+            slots, idx, offsets = groups.samples(
+                bank,
+                self.state.scene_ids,
+                ids,
+                self.options.rsi_prob,
+                self.reset_phase,
+            )
+            if slots.numel() == 0:
+                return
+            special = ids[self.stand_slots[ids]]
+        else:
+            dedicated = self.stand_slots[ids]
+            ordinary = ids[
+                ~dedicated
+                & (torch.rand(len(ids), device=self.device) < self.options.rsi_prob)
+            ]
+            special = ids[dedicated]
+            slots = torch.cat((ordinary, special))
+            if slots.numel() == 0:
+                return
+            idx = bank.sample(self.state.scene_ids[ordinary])
+            self.reset_phase[ordinary] = bank.phase[idx]
+            offsets = None
+            if special.numel():
+                late, stage, delta = bank.sample_stand(self.state.scene_ids[special])
+                idx = torch.cat((idx, late))
+                offsets = torch.cat((delta.new_zeros(len(ordinary), 4), delta))
+                self.reset_phase[special] = stage + 5
         bank.write(self, slots, idx, offsets=offsets)
         progress = self.state.progress
         assert isinstance(progress, GuidedProgress)
@@ -784,7 +828,8 @@ class CatAmpEnv:
             geo.cleared,
         )
         # Do not pay a roof-exit bonus for starting beyond the last obstacle.
-        progress.recovered[special] = geo.cleared[special]
+        suppress = special if groups is None else ids[groups.group[ids] == 3]
+        progress.recovered[suppress] = geo.cleared[suppress]
         self.state.reached_goal_once[special] = (
             self.state.prev_goal_dist[special] <= self.options.goal_radius_m
         )
@@ -1041,7 +1086,19 @@ class CatAmpEnv:
 
         timeout = self.step_count >= self.max_steps
         if self.options.stand_fraction:
-            truncated = self.stand_slots & (self.step_count >= 300)
+            groups = self.state.groups
+            if groups is None:
+                truncated = self.stand_slots & (self.step_count >= 300)
+            else:
+                geo = self.native.amp_geometry
+                present = geo.boxes[self.state.scene_ids, :, 3] > 0
+                completed = (geo.cleared | ~present).all(1)
+                truncated = groups.deadline(completed, self.step_count)
+                diagnostics["group_id"] = groups.group
+                diagnostics["practice_complete"] = (
+                    truncated & ~fall & ~obstacle_collision
+                )
+                diagnostics["recovery_dynamic"] = groups.dynamic
             timeout |= truncated
             ids = torch.where(truncated & ~fall & ~obstacle_collision)[0]
             diagnostics["practice_timeout"] = ids
@@ -1099,7 +1156,12 @@ class CatAmpEnv:
             "feet_z": aux["feet_z"],
         }
         if guided:
-            for phase in range(1, 8 if self.options.stand_fraction else 5):
+            stop = (
+                11
+                if self.options.grouped
+                else (8 if self.options.stand_fraction else 5)
+            )
+            for phase in range(1, stop):
                 infos[f"reset_phase_{phase}"] = dones & (self.reset_phase == phase)
         return obs, task_reward, dones, infos
 

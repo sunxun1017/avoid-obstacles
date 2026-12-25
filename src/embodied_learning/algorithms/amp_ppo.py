@@ -21,6 +21,7 @@ from embodied_learning.algorithms.amp import (
     RunningFeatureNormalizer,
 )
 from embodied_learning.algorithms.amp_cloning import ActionCloning
+from embodied_learning.data.amp_groups import GROUP_NAMES
 from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES, AmpMotionBank
 from embodied_learning.tasks.amp_balance import parking_schedule
 
@@ -101,9 +102,27 @@ class _RolloutCounts:
 
     def __init__(self, device: torch.device) -> None:
         self.events = torch.zeros(len(self._events), dtype=torch.long, device=device)
+        self.group_counts: Tensor | None = None
         self.frames = torch.zeros(
             len(AMP_CONTEXT_NAMES), dtype=torch.long, device=device
         )
+
+    _group_tags = (
+        "frames",
+        "falls",
+        "collisions",
+        "clearances",
+        "arrivals",
+        "balanced_frames",
+        "completed_windows",
+        "hurdle_frames",
+        "roof_frames",
+        "stand_frames",
+        "dynamic_frames",
+        "flat_restarts",
+        "bar_restarts",
+        "roof_restarts",
+    )
 
     def update(self, infos: dict[str, Tensor]) -> None:
         """Accumulate on the simulation device until the rollout ends."""
@@ -113,10 +132,44 @@ class _RolloutCounts:
         if "amp_context" in infos:
             codes = infos["amp_context"]
             self.frames.scatter_add_(0, codes, torch.ones_like(codes))
+        if "group_id" in infos:
+            codes = infos["amp_context"]
+            if self.group_counts is None:
+                self.group_counts = codes.new_zeros(
+                    (len(GROUP_NAMES), len(self._group_tags))
+                )
+            values = torch.stack(
+                (
+                    torch.ones_like(infos["fall"]),
+                    infos["fall"],
+                    infos["obstacle_collision"],
+                    infos["cleared_obstacle"],
+                    infos["reached_goal"],
+                    infos["balanced_now"],
+                    infos["practice_complete"],
+                    codes == 2,
+                    codes == 1,
+                    codes == 3,
+                    infos["recovery_dynamic"],
+                    infos["reset_phase_8"],
+                    infos["reset_phase_9"],
+                    infos["reset_phase_10"],
+                ),
+                dim=1,
+            )
+            self.group_counts.index_add_(0, infos["group_id"], values.long())
 
     def metrics(self) -> dict[str, float]:
         """Report exposure separately from balanced discriminator samples."""
+        grouped = {}
+        if self.group_counts is not None:
+            for name, row in zip(
+                GROUP_NAMES, self.group_counts.tolist(), strict=True
+            ):
+                for tag, value in zip(self._group_tags, row, strict=True):
+                    grouped[f"groups/{name}/{tag}"] = float(value)
         return {
+            **grouped,
             **{
                 f"events/{name}": float(count)
                 for name, count in zip(
@@ -426,6 +479,9 @@ def train_amp_ppo(
         assert extra_metadata is not None
         origin = extra_metadata.setdefault("stand_origin", start_iter)
         parking.strength = parking_schedule(start_iter, origin)
+    groups = getattr(getattr(env, "state", None), "groups", None)
+    if groups is not None:
+        groups.stage = int(start_iter >= 1000)
     obs = env.reset()
     if parking is not None:
         print(
@@ -449,6 +505,8 @@ def train_amp_ppo(
     if config.low_noise_cohort:
         scales = torch.ones(n_envs, 1, device=device)
     for it in range(start_iter, start_iter + config.iterations):
+        if groups is not None:
+            groups.stage = int(it >= 1000)
         if scales is not None:
             quiet, cap = exploration_schedule(it)
             if cloning is not None:
@@ -685,6 +743,8 @@ def train_amp_ppo(
                 **extra_metadata["env_options"],
                 "parking_strength": parking.strength,
             }
+        if groups is not None:
+            last_metrics["groups/mixed/stage"] = float(groups.stage)
         if cloning is not None:
             last_metrics["bc/replay_mse"] = float(bc_error) / max(n_mb, 1)
         if not all(math.isfinite(v) for v in last_metrics.values()):

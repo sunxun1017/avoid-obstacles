@@ -26,6 +26,7 @@ from embodied_learning.algorithms.amp_ppo import (
     load_amp_policy,
     train_amp_ppo,
 )
+from embodied_learning.data.amp_groups import extra_records
 from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank, manifest_sha256
 from embodied_learning.data.field_scenes import SceneManifest, load_scene_manifest
@@ -169,6 +170,7 @@ def build_phase2_manifest(
     *,
     v6: bool = False,
     include_steps: bool = False,
+    grouped: bool = False,
 ) -> Path:
     """Write paired train/dev/blind scenes or the original legacy layouts."""
     if specialist not in ("all", "hurdle_step", "roof"):
@@ -240,6 +242,10 @@ def build_phase2_manifest(
     else:
         raise ValueError(f"Unknown split: {split}")
 
+    if grouped:
+        if not v6 or split != "train" or specialist != "all" or include_steps:
+            raise ValueError("Grouped layouts require joint v6 training.")
+        scenes.extend(extra_records())
     payload = {"scenes": scenes}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists():
@@ -526,6 +532,12 @@ def main() -> None:
         default=None,
         help="Use the first 175 inputs only. Infer from saved models on restart.",
     )
+    parser.add_argument(
+        "--grouped",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Route one joint policy across four fixed training groups.",
+    )
     parser.add_argument("--bc-steps", type=int, default=None)
     parser.add_argument(
         "--stand-fraction",
@@ -561,6 +573,7 @@ def main() -> None:
             args.guided_bank
             or args.bc_steps is not None
             or args.stand_fraction is not None
+            or args.grouped
         ):
             parser.error("Guidance is training-only.")
         if args.progress_control is not None:
@@ -667,10 +680,33 @@ def main() -> None:
         if args.stand_fraction is None
         else args.stand_fraction
     )
+    grouped = (
+        old_opts.get("grouped", False) if args.grouped is None else args.grouped
+    )
+    if args.resume and grouped != old_opts.get("grouped", False):
+        parser.error("Cannot change environment groups on resume.")
+    if grouped:
+        if not (
+            guided
+            and v6
+            and args.specialist == "all"
+            and compact_obs
+            and project_feet
+            and args.num_envs >= 32
+            and args.num_envs % 32 == 0
+        ):
+            parser.error(
+                "Groups require joint compact guided v6 with batches of 32."
+            )
+        if args.stand_fraction not in (None, 0.125):
+            parser.error("The recovery group occupies one eighth of the batch.")
+        stand_fraction = 0.125
     if not 0 <= stand_fraction < 1 or (
         stand_fraction
         and (
-            not guided or not args.resume or int(args.num_envs * stand_fraction) == 0
+            not guided
+            or (not grouped and not args.resume)
+            or int(args.num_envs * stand_fraction) == 0
         )
     ):
         parser.error("Standing practice requires a subset of guided resume slots.")
@@ -695,11 +731,23 @@ def main() -> None:
         specialist=args.specialist,
         v6=v6,
         include_steps=args.include_steps,
+        grouped=grouped,
     )
     manifest = load_scene_manifest(train_manifest_path)
     if resume_meta.get("scene_identity", manifest.identity) != manifest.identity:
         raise ValueError("Resume scene identity mismatch.")
-    labels = GuidedBank(args.guided_bank, manifest, args.device) if guided else None
+    # The verified control library covers only the unchanged prefix. The new
+    # layouts are never paired with controls or states from another scene.
+    expert_manifest = (
+        SceneManifest(manifest.scenes[: -len(extra_records())])
+        if grouped
+        else manifest
+    )
+    labels = (
+        GuidedBank(args.guided_bank, expert_manifest, args.device)
+        if guided
+        else None
+    )
     control_digest = labels.digest if labels else None
     if args.resume and resume_meta.get("control_digest") != control_digest:
         parser.error("Cannot change the guided control bank on resume.")
@@ -758,13 +806,14 @@ def main() -> None:
         if stand_fraction
         else 1.0,
         stand_fraction=stand_fraction,
+        grouped=grouped,
         rsi_prob=0.5,
         rsi_category_weights=(("locomotion", 1.0),),
     )
     # Reset draws uniformly from this list. Give flat counterexamples about 1/4 of
     # initializations without duplicating identical potential fields on GPU.
     allowed = None
-    if v6:
+    if v6 and not grouped:
         n = len(manifest.scenes)
         allowed = (0,) * ((n + 1) // 3) + tuple(range(1, n))
     print("AMP training", vars(opts), "kp_scale=kd_scale=1, no pushes", flush=True)
@@ -824,7 +873,7 @@ def main() -> None:
                 labels.observations(env), labels.frames[:, 71:], labels.phase
             )
         source = {}
-        if stand_fraction:
+        if stand_fraction and args.resume:
             source = {
                 "resume": str(args.resume),
                 **(
@@ -860,6 +909,11 @@ def main() -> None:
                 "scene_identity": manifest.identity,
                 "include_steps": args.include_steps,
                 "allowed_scenes": allowed,
+                **(
+                    {"training_groups": env.state.groups.describe()}
+                    if grouped
+                    else {}
+                ),
                 "control_digest": control_digest,
                 "bc_steps": bc_steps,
                 "kp_scale": 1.0,
