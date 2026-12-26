@@ -34,8 +34,13 @@ class AmpConfig:
     input_noise_std: float = 0.0
     category_weights: dict[str, float] | None = None
     contextual: bool = False
+    style_softplus_tau: float = 0.0  # Zero preserves the hard floor in old runs.
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.style_softplus_tau) or self.style_softplus_tau < 0:
+            raise ValueError(
+                "AMP Softplus temperature must be finite and nonnegative."
+            )
         if self.frame_dim < 1:
             raise ValueError("frame_dim must be positive.")
         if not (
@@ -225,9 +230,13 @@ class AmpDiscriminator(nn.Module):
     def predict_style_reward(
         self, s_t: Tensor, s_next: Tensor, context: Tensor | None = None
     ) -> Tensor:
-        """Bounded style reward in [0, 1]: max(0, 1 - 0.25 * (D - 1)^2)."""
+        """Apply a hard or smoothed zero floor to the least-squares style score."""
         logits = self.forward(s_t, s_next, context).squeeze(-1)
-        return torch.clamp(1.0 - 0.25 * (logits - 1.0).square(), min=0.0)
+        score = 1.0 - 0.25 * (logits - 1.0).square()
+        tau = self.config.style_softplus_tau
+        if tau == 0.0:
+            return score.clamp_min(0.0)
+        return nn.functional.softplus(score, beta=1.0 / tau).clamp_max(1.0)
 
     def combine_rewards(self, task_reward: Tensor, style_reward: Tensor) -> Tensor:
         """Linearly blend task reward and AMP style reward."""

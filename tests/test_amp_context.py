@@ -243,6 +243,44 @@ def test_rare_obstacle_context_gets_equal_sampling_probability() -> None:
     assert 0.46 < sampled.float().mean() < 0.54
 
 
+@pytest.mark.parametrize("tau", [-0.01, float("nan"), float("inf")])
+def test_amp_softplus_requires_valid_temperature(tau: float) -> None:
+    with pytest.raises(ValueError, match="temperature"):
+        AmpConfig(style_softplus_tau=tau)
+
+
+def test_soft_amp_smooths_only_the_reward_floor() -> None:
+    base = AmpConfig(contextual=True, disc_hidden_dims=(8,))
+    soft = replace(
+        base,
+        style_softplus_tau=0.05,
+        style_reward_weight=0.4,
+        task_reward_weight=0.6,
+    )
+    hard_disc = AmpDiscriminator(base)
+    disc = AmpDiscriminator(soft)
+    logits = torch.tensor([-1.1, -1.05, -1.0, -0.5, 1.0])
+    with torch.no_grad():
+        hard_disc.head.weight.zero_()
+        hard_disc.head.bias.copy_(logits)
+    disc.load_state_dict(hard_disc.state_dict())
+    x = torch.zeros(5, base.frame_dim)
+    context = torch.arange(5)
+    score = 1 - 0.25 * (logits - 1).square()
+    torch.testing.assert_close(
+        hard_disc.predict_style_reward(x, x, context), score.relu()
+    )
+    torch.testing.assert_close(disc(x, x, context).flatten(), logits)
+    reward = disc.predict_style_reward(x, x, context)
+    expected = 0.05 * torch.logaddexp(torch.zeros_like(score), score / 0.05)
+    torch.testing.assert_close(reward, expected)
+    assert 0 < reward[0] < reward[1] < reward[2]
+    task = torch.linspace(-2.0, 2.0, 5)
+    torch.testing.assert_close(
+        disc.combine_rewards(task, reward), 0.6 * task + 0.4 * expected
+    )
+
+
 def test_conditional_heads_use_same_context_for_score_and_loss() -> None:
     disc = AmpDiscriminator(AmpConfig(disc_hidden_dims=(8,), contextual=True))
     x = torch.randn(5, 83)

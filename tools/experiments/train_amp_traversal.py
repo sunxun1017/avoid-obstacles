@@ -498,6 +498,8 @@ def _check_resume(
         or ckpt.get("manifest_digest") != manifest_sha256(motion_path)
     ):
         raise ValueError("Resume requires the original specialist, scenes and bank.")
+    if "amp" in ckpt.get("config", {}):
+        return {**meta, "saved_amp": ckpt["config"]["amp"]}
     return meta
 
 
@@ -538,6 +540,16 @@ def main() -> None:
         default=None,
         help="Route one joint policy across four fixed training groups.",
     )
+    parser.add_argument(
+        "--amp-style-weight",
+        type=float,
+        help="Set AMP weight in [0, 1] and use the remainder for task reward.",
+    )
+    parser.add_argument(
+        "--amp-softplus-tau",
+        type=float,
+        help="Smooth the AMP reward floor (zero preserves hard clipping).",
+    )
     parser.add_argument("--bc-steps", type=int, default=None)
     parser.add_argument(
         "--stand-fraction",
@@ -569,6 +581,8 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.mode == "eval":
+        if args.amp_style_weight is not None or args.amp_softplus_tau is not None:
+            parser.error("AMP reward settings are training options only.")
         if (
             args.guided_bank
             or args.bc_steps is not None
@@ -645,6 +659,22 @@ def main() -> None:
         if args.resume
         else {}
     )
+    saved_amp = resume_meta.get("saved_amp", {})
+    style_weight = args.amp_style_weight
+    tau = args.amp_softplus_tau
+    if args.resume:
+        if style_weight is not None and style_weight != saved_amp.get(
+            "style_reward_weight"
+        ):
+            parser.error("Cannot change AMP reward weights on resume.")
+        if tau is not None and tau != saved_amp.get("style_softplus_tau", 0.0):
+            parser.error("Cannot change AMP reward smoothing on resume.")
+        style_weight = saved_amp.get("style_reward_weight")
+        tau = saved_amp.get("style_softplus_tau", 0.0)
+    if style_weight is not None and not 0 <= style_weight <= 1:
+        parser.error("--amp-style-weight must be in [0, 1].")
+    if tau is not None and not 0 <= tau < float("inf"):
+        parser.error("--amp-softplus-tau must be finite and nonnegative.")
     saved_progress = resume_meta.get("env_options", {}).get(
         "progress_control", False
     )
@@ -828,6 +858,9 @@ def main() -> None:
     )
     if progress:
         style_w, task_w = 0.30, 0.70
+    if style_weight is not None:
+        style_w = style_weight
+        task_w = saved_amp.get("task_reward_weight", 1.0 - style_weight)
     cfg = AmpPpoConfig(
         iterations=iters,
         bc_steps=bc_steps,
@@ -845,6 +878,7 @@ def main() -> None:
             contextual=v6,
             replay_buffer_size=replay_capacity,
             style_reward_weight=style_w,
+            style_softplus_tau=0.0 if tau is None else tau,
             task_reward_weight=task_w,
             discriminator_lr=5e-5,
             grad_penalty_weight=10.0,
