@@ -20,6 +20,7 @@ class GuidedProgress(ProgressReward):
         super().__init__(n, boxes, device)
         self.lift = torch.zeros_like(self.swing, dtype=torch.float32)
         self.landed = torch.zeros_like(self.swing)
+        self.swing_steps = torch.zeros_like(self.swing, dtype=torch.long)
         self.hold = torch.zeros_like(self.lead, dtype=torch.long)
         self.foot_best = torch.full_like(self.best, -torch.inf)
         self.transfer_history = TransferHistory(n, boxes, device)
@@ -28,6 +29,7 @@ class GuidedProgress(ProgressReward):
         super().reset(ids, distance)
         self.lift[ids] = 0
         self.landed[ids] = False
+        self.swing_steps[ids] = 0
         self.hold[ids] = 0
         self.foot_best[ids] = -torch.inf
         self.transfer_history.reset(ids)
@@ -83,12 +85,20 @@ class GuidedProgress(ProgressReward):
         torso_quat: Tensor | None = None,
         root_ang_vel_b: Tensor | None = None,
         foot_speed: Tensor | None = None,
+        narrow_hurdle: bool = False,
+        allow_bypass: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, dict[str, Tensor]]:
         """Shape controlled transfer and require sustained supported recovery."""
+        if narrow_hurdle and torso_quat is not None:
+            raise ValueError("Cannot combine narrow_hurdle with shaped transfer.")
         low, high = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
         valid = boxes[..., 3] > 0
         roof = valid & (low[..., 2] > 0.6)
         bar = valid & ~roof
+        if allow_bypass is not None:
+            # On gapped, narrow or tilted bypassable scenes, let the 3D field
+            # choose crossing vs detour instead of forcing hurdle lift bonuses.
+            bar = bar & (~allow_bypass[:, None])
         safe = events["safe_progress"]
         rear, front, sole = aux["foot_bounds"].unbind(-1)
         x = aux["root_xy"][:, 0]
@@ -109,9 +119,10 @@ class GuidedProgress(ProgressReward):
             & (velocity[:, 2] > -0.45)
             & safe
         )
+        near_lead = 0.24 if narrow_hurdle else 0.36
         near = (
             bar
-            & (foremost[:, None] >= low[..., 0] - 0.36)
+            & (foremost[:, None] >= low[..., 0] - near_lead)
             & (rear.amin(1)[:, None] <= high[..., 0] + 0.12)
         )
         transfer = near.any(1)
@@ -178,7 +189,20 @@ class GuidedProgress(ProgressReward):
         else:
             if root_ang_vel_b is not None or foot_speed is not None:
                 raise ValueError("Shaped transfer requires a torso quaternion.")
-            moving = transfer & supported & rising & ~stalled
+            if narrow_hurdle:
+                # Budget single-support swing bonus per foot per bar (~0.56 s at
+                # 50 Hz) to stop slow hovering while preserving trail-foot steps.
+                active_swing = (
+                    near[..., None]
+                    & (~contact[:, None, :])
+                    & (sole[:, None, :] > 0.018)
+                    & (~self.landed)
+                    & ((contact.sum(1) == 1) & supported & ~stalled)[:, None, None]
+                )
+                moving = (active_swing & (self.swing_steps < 28)).any(dim=(1, 2))
+                self.swing_steps += active_swing.long()
+            else:
+                moving = transfer & supported & rising & ~stalled
             terms["field_vel_track"] *= torch.where(transfer, 0.3, 1.0)
             terms["heading_align"] *= torch.where(transfer, 0.45, 1.0)
             terms["sdf_barrier"] *= torch.where(transfer & supported, 0.4, 1.0)
@@ -187,7 +211,7 @@ class GuidedProgress(ProgressReward):
             moving_bonus = 0.30 * moving
         drive = torch.where(passage, drive.clamp_max(0.20), drive)
         # Credit new lift before overlap, then clearance and a loaded landing.
-        lift_distance = 0.20 if shaped else 0.34
+        lift_distance = 0.20 if (shaped or narrow_hurdle) else 0.34
         approach = (
             near[..., None]
             & (front[:, None, :] >= low[..., 0:1] - lift_distance)
@@ -195,7 +219,7 @@ class GuidedProgress(ProgressReward):
             & supported[:, None, None]
         )
         height = (sole[:, None, :] / (high[..., 2:3] + 0.06)).clamp(0, 1)
-        if shaped:
+        if shaped or narrow_hurdle:
             delta = self.transfer_history.lift_delta(self.lift, height, approach)
         else:
             delta = (height - self.lift).clamp_min(0.0) * approach

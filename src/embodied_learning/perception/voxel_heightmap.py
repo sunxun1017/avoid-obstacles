@@ -93,16 +93,43 @@ def _box_heightmaps(
     for box in scene.boxes:
         cx, cy, cz = box.center
         hx, hy, hz = box.half_size
-        inside = ((x[:, None] - cx).abs() <= hx + 1e-6) & (
-            (y[None, :] - cy).abs() <= hy + 1e-6
-        )
-        bottom, top = cz - hz, cz + hz
-        if bottom <= cutoff:
-            ground = torch.where(inside, ground.clamp_min(min(top, 0.65)), ground)
-        if top > cutoff:
-            ceiling = torch.where(
-                inside, ceiling.clamp_max(max(bottom, cutoff)), ceiling
+        dx = x[:, None] - cx
+        dy = y[None, :] - cy
+        if box.yaw != 0.0:
+            cos_y, sin_y = math.cos(box.yaw), math.sin(box.yaw)
+            lx = cos_y * dx + sin_y * dy
+            ly = -sin_y * dx + cos_y * dy
+        else:
+            lx, ly = dx, dy
+        if box.roll != 0.0:
+            cos_r, sin_r = math.cos(box.roll), math.sin(box.roll)
+            hy_eff = hy * abs(cos_r) + hz * abs(sin_r)
+            inside = (lx.abs() <= hx + 1e-6) & (ly.abs() <= hy_eff + 1e-6)
+            slope_z = ly * math.tan(box.roll)
+            dz = hz / max(abs(cos_r), 1e-3)
+            bottom_grid = (cz + slope_z - dz).clamp_min(0.0)
+            top_grid = (cz + slope_z + dz).clamp_min(0.0)
+            low_mask = inside & (bottom_grid <= cutoff)
+            high_mask = inside & (top_grid > cutoff)
+            ground = torch.where(
+                low_mask, torch.maximum(ground, top_grid.clamp_max(0.65)), ground
             )
+            ceiling = torch.where(
+                high_mask,
+                torch.minimum(ceiling, bottom_grid.clamp_min(cutoff)),
+                ceiling,
+            )
+        else:
+            inside = (lx.abs() <= hx + 1e-6) & (ly.abs() <= hy + 1e-6)
+            bottom, top = cz - hz, cz + hz
+            if bottom <= cutoff:
+                ground = torch.where(
+                    inside, ground.clamp_min(min(top, 0.65)), ground
+                )
+            if top > cutoff:
+                ceiling = torch.where(
+                    inside, ceiling.clamp_max(max(bottom, cutoff)), ceiling
+                )
     return ground, ceiling
 
 

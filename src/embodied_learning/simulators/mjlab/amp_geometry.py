@@ -4,8 +4,16 @@ import torch
 import warp as wp
 from torch import Tensor
 
-from embodied_learning.data.amp_phase import motion_window
-from embodied_learning.data.field_scenes import SceneManifest
+from embodied_learning.data.amp_features import (
+    quat_rotate_inverse_wxyz,
+    quat_rotate_wxyz,
+)
+from embodied_learning.data.amp_phase import hurdle_window_weight, motion_window
+from embodied_learning.data.field_scenes import (
+    SceneManifest,
+    box_quat_wxyz,
+    box_world_half_extents,
+)
 
 
 @wp.kernel(enable_backward=False)
@@ -89,27 +97,38 @@ def record_substep_contacts(env) -> Tensor:
 
 
 def _box_clearance(
-    points: Tensor, radii: Tensor, boxes: Tensor
+    points: Tensor,
+    radii: Tensor,
+    boxes: Tensor,
+    quats: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
-    """Compute sphere-to-box signed distances and nearest box outward normals."""
+    """Compute sphere-to-OBB signed distances and nearest box outward normals."""
     delta = points[:, :, None, :] - boxes[:, None, :, :3]
-    q = delta.abs() - boxes[:, None, :, 3:]
+    if quats is not None:
+        q_exp = quats[:, None, :, :].expand(-1, points.shape[1], -1, -1)
+        local = quat_rotate_inverse_wxyz(q_exp, delta)
+    else:
+        local = delta
+    q = local.abs() - boxes[:, None, :, 3:]
     outside = q.clamp_min(0.0)
     length = outside.norm(dim=-1)
     inside, axis = q.max(dim=-1)
     distance = length + inside.clamp_max(0.0) - radii[None, :, None]
     distance = distance.masked_fill(boxes[:, None, :, 3] == 0, torch.inf)
     sdf, nearest = distance.min(dim=-1)
-    sign = torch.where(delta >= 0, 1.0, -1.0)
+    sign = torch.where(local >= 0, 1.0, -1.0)
     unit = (
         torch.where(
             (length > 0)[..., None],
             outside / length[..., None].clamp_min(1e-8),
-            torch.zeros_like(delta).scatter_(-1, axis[..., None], 1.0),
+            torch.zeros_like(local).scatter_(-1, axis[..., None], 1.0),
         )
         * sign
     )
     normal = unit.gather(2, nearest[..., None, None].expand(-1, -1, 1, 3)).squeeze(2)
+    if quats is not None:
+        nearest_q = quats.gather(1, nearest[..., None].expand(-1, -1, 4))
+        normal = quat_rotate_wxyz(nearest_q, normal)
     return sdf, torch.where(sdf.isfinite()[..., None], normal, 0.0)
 
 
@@ -136,7 +155,15 @@ def sole_tangent_speed(
 class AmpGeometry:
     """Track passage of the head sphere or both complete feet along +x."""
 
-    def __init__(self, native, manifest: SceneManifest, step_lut: Tensor) -> None:
+    def __init__(
+        self,
+        native,
+        manifest: SceneManifest,
+        step_lut: Tensor,
+        *,
+        narrow_hurdle: bool = False,
+    ) -> None:
+        self.narrow_hurdle = narrow_hurdle
         device = step_lut.device
         model = native.sim.mj_model
         feet = [
@@ -160,10 +187,28 @@ class AmpGeometry:
         )
         count = max(1, max(len(s.boxes) for s in manifest.scenes))
         boxes = torch.zeros((len(manifest.scenes), count, 6), device=device)
+        quats = torch.zeros((len(manifest.scenes), count, 4), device=device)
+        quats[..., 0] = 1.0
+        aabb_half = torch.zeros((len(manifest.scenes), count, 3), device=device)
+        box_yaw = torch.zeros((len(manifest.scenes), count), device=device)
         for i, scene in enumerate(manifest.scenes):
             for j, box in enumerate(sorted(scene.boxes, key=lambda b: b.center[0])):
                 boxes[i, j] = boxes.new_tensor((*box.center, *box.half_size))
+                quats[i, j] = quats.new_tensor(box_quat_wxyz(box))
+                aabb_half[i, j] = aabb_half.new_tensor(box_world_half_extents(box))
+                box_yaw[i, j] = float(box.yaw)
         self.boxes = boxes
+        self.box_quats = quats
+        self.box_aabb_half = aabb_half
+        self.box_yaw = box_yaw
+        self.has_rotated = any(
+            b.yaw != 0.0 or b.roll != 0.0 for s in manifest.scenes for b in s.boxes
+        )
+        self.allow_bypass = torch.tensor(
+            [bool(s.allow_bypass) for s in manifest.scenes],
+            dtype=torch.bool,
+            device=device,
+        )
         self.step_lut = step_lut
         self.hit = torch.zeros(native.num_envs, dtype=torch.bool, device=device)
         self.stepped = torch.zeros_like(self.hit)
@@ -211,8 +256,9 @@ class AmpGeometry:
         p, d = self._foot_ends(native)
         points = torch.stack((p - d, p, p + d), dim=2).flatten(1, 2)
         boxes = self.boxes[scene_ids]
+        quats = self.box_quats[scene_ids] if self.has_rotated else None
         sdf, normals = _box_clearance(
-            torch.cat((head[:, None], points), dim=1), self.radii, boxes
+            torch.cat((head[:, None], points), dim=1), self.radii, boxes, quats
         )
         foot_sdf, idx = sdf[:, 1:].reshape(-1, 2, 21).min(dim=-1)
         foot_grad = (
@@ -255,8 +301,12 @@ class AmpGeometry:
     ) -> dict[str, Tensor]:
         """Emit each safe milestone once and select the local motion context."""
         boxes = self.boxes[scene_ids]
+        aabb_half = self.box_aabb_half[scene_ids]
+        yaw = self.box_yaw[scene_ids]
+        bypassable = self.allow_bypass[scene_ids]
         valid = boxes[..., 3] > 0
-        lo, hi = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
+        lo = boxes[..., :3] - aabb_half
+        hi = boxes[..., :3] + aabb_half
         roof = (lo[..., 2] > 0.60) & valid
         step = self.step_lut[scene_ids]
         rear = torch.where(
@@ -277,7 +327,7 @@ class AmpGeometry:
         # Its top must be below the ceiling once its center is under the box.
         head_x = aux["heads"][:, 0:1]
         overhead = roof & (head_x >= lo[..., 0]) & (head_x <= hi[..., 0])
-        self.bypassed |= (overlap & ~aligned) | (
+        self.bypassed |= (overlap & ~aligned & (~bypassable[:, None])) | (
             overhead & (aux["head_top_z"][:, None] > lo[..., 2])
         )
         self.hit |= collision
@@ -293,18 +343,77 @@ class AmpGeometry:
         passed &= (~roof | self.entered) & (~step | self.stepped)[:, None]
         fresh = passed & ~self.cleared
         self.cleared |= passed
+        if self.has_rotated:
+            # Project foot extents onto each box's local x axis so yaw-tilted bars
+            # activate the hurdle style window at the true perpendicular distance.
+            cos_y = torch.cos(yaw)
+            sin_y = torch.sin(yaw)
+            foot_cx = 0.5 * (aux["foot_min"][:, 0:1] + aux["foot_max"][:, 0:1])
+            foot_cy = 0.5 * (aux["foot_min"][:, 1:2] + aux["foot_max"][:, 1:2])
+            foot_rx = 0.5 * (aux["foot_max"][:, 0:1] - aux["foot_min"][:, 0:1])
+            foot_ry = 0.5 * (aux["foot_max"][:, 1:2] - aux["foot_min"][:, 1:2])
+            proj_c = cos_y * (foot_cx - boxes[..., 0]) + sin_y * (
+                foot_cy - boxes[..., 1]
+            )
+            proj_r = cos_y.abs() * foot_rx + sin_y.abs() * foot_ry
+            lat_c = -sin_y * (foot_cx - boxes[..., 0]) + cos_y * (
+                foot_cy - boxes[..., 1]
+            )
+            lat_r = sin_y.abs() * foot_rx + cos_y.abs() * foot_ry
+            bar_rear = boxes[..., 0] + proj_c - proj_r
+            bar_front = boxes[..., 0] + proj_c + proj_r
+            bar_lo_x = boxes[..., 0] - boxes[..., 3]
+            bar_hi_x = boxes[..., 0] + boxes[..., 3]
+            bar_aligned = (lat_c - lat_r <= boxes[..., 4]) & (
+                lat_c + lat_r >= -boxes[..., 4]
+            )
+            win_rear = torch.where(roof, rear, bar_rear)
+            win_front = torch.where(roof, front, bar_front)
+            win_lo_x = torch.where(roof, lo[..., 0], bar_lo_x)
+            win_hi_x = torch.where(roof, hi[..., 0], bar_hi_x)
+            nearby = torch.where(roof, aligned, bar_aligned) & valid
+        else:
+            win_rear = rear
+            win_front = front
+            win_lo_x = lo[..., 0]
+            win_hi_x = hi[..., 0]
+            nearby = aligned & valid
         roof_style, low_style = motion_window(
-            aux["root_xy"][:, 0:1], rear, front, lo[..., 0], hi[..., 0], lo[..., 2]
+            aux["root_xy"][:, 0:1],
+            win_rear,
+            win_front,
+            win_lo_x,
+            win_hi_x,
+            lo[..., 2],
         )
-        nearby = aligned & valid
+        roof_active = (nearby & roof_style).any(dim=1)
+        stand_active = aux["move_weight"] < 0.5
+        extra: dict[str, Tensor] = {}
+        if self.narrow_hurdle:
+            hurdle_w = hurdle_window_weight(
+                win_rear, win_front, win_lo_x, win_hi_x, lo[..., 2]
+            )
+            bar_blend = (hurdle_w * (nearby & ~roof).to(dtype=hurdle_w.dtype)).amax(
+                dim=1
+            )
+            hurdle_blend = torch.where(
+                roof_active | stand_active | step, 0.0, bar_blend
+            )
+            low_active = torch.where(
+                step, (nearby & (hurdle_w >= 0.5)).any(dim=1), hurdle_blend >= 0.5
+            )
+            extra["amp_hurdle_blend"] = hurdle_blend
+        else:
+            low_active = (nearby & low_style).any(dim=1)
         context = torch.where(
-            (nearby & roof_style).any(dim=1),
+            roof_active,
             1,
-            torch.where((nearby & low_style).any(dim=1), torch.where(step, 4, 2), 0),
+            torch.where(low_active, torch.where(step, 4, 2), 0),
         )
-        context = torch.where(aux["move_weight"] < 0.5, 3, context)
+        context = torch.where(stand_active, 3, context)
         return dict(
             amp_context=context.long(),
+            **extra,
             entered_roof=entered.any(dim=1),
             under_roof=(overlap & aligned & roof).any(dim=1),
             cleared_first_obstacle=fresh[:, 0].clone(),

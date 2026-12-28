@@ -29,6 +29,7 @@ from embodied_learning.algorithms.amp_ppo import (
 from embodied_learning.data.amp_groups import extra_records
 from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank, manifest_sha256
+from embodied_learning.data.amp_random_scenes import randomized_records
 from embodied_learning.data.field_scenes import SceneManifest, load_scene_manifest
 from embodied_learning.simulators.mjlab.cat_amp_env import (
     CatAmpEnv,
@@ -39,6 +40,7 @@ from embodied_learning.tasks.amp_evaluation import (
     checkpoint_v6,
     traversal_timing,
 )
+from embodied_learning.tasks.amp_randomization import DR_PROFILES
 from embodied_learning.tasks.field_assets import (
     FieldBank,
     load_field_cache,
@@ -171,6 +173,8 @@ def build_phase2_manifest(
     v6: bool = False,
     include_steps: bool = False,
     grouped: bool = False,
+    random_scenes: int = 0,
+    random_seed: int = 20261228,
 ) -> Path:
     """Write paired train/dev/blind scenes or the original legacy layouts."""
     if specialist not in ("all", "hurdle_step", "roof"):
@@ -246,6 +250,12 @@ def build_phase2_manifest(
         if not v6 or split != "train" or specialist != "all" or include_steps:
             raise ValueError("Grouped layouts require joint v6 training.")
         scenes.extend(extra_records())
+        if random_scenes > 0:
+            scenes.extend(
+                randomized_records("train", random_scenes, seed=random_seed)
+            )
+    elif random_scenes > 0:
+        raise ValueError("--random-scenes requires --grouped training.")
     payload = {"scenes": scenes}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists():
@@ -503,6 +513,9 @@ def _check_resume(
             **meta,
             "saved_amp": ckpt["config"]["amp"],
             "saved_mirror_weight": ckpt["config"].get("mirror_weight", 0.0),
+            "saved_mirror_augment": ckpt["config"].get("mirror_augment", False),
+            "saved_dr_ramp_iters": ckpt["config"].get("dr_ramp_iters", 0),
+            "saved_entropy_coef": ckpt["config"].get("entropy_coef", 0.005),
         }
     return meta
 
@@ -512,32 +525,49 @@ def _stage_settings(
     meta: dict,
     grouped: bool,
     parser: argparse.ArgumentParser,
-) -> tuple[bool, bool, float]:
+) -> tuple[bool, bool, bool, bool, float]:
     """Keep resume sampling, reward and symmetry choices tied to the checkpoint."""
     opts = meta.get("env_options", {})
 
-    def flag(key: str) -> bool:
-        prior = opts.get(key, False)
-        value = getattr(args, key)
+    def flag(key: str, *, prior: bool | None = None) -> bool:
+        saved = opts.get(key, False) if prior is None else prior
+        value = getattr(args, key, None)
         if value is None:
-            return prior
-        if args.resume and value != prior:
+            return saved
+        if args.resume and value != saved:
             parser.error(f"Cannot change {key} on resume.")
         return value
 
     staged = flag("stage_sampling")
     refined = flag("refined_rewards")
+    narrow = flag("narrow_hurdle")
+    augment = flag("mirror_augment", prior=meta.get("saved_mirror_augment", False))
     prior = meta.get("saved_mirror_weight", 0.0)
     weight = args.mirror_weight
     if weight is None:
-        weight = prior if args.resume else (0.05 if staged else 0.0)
+        if args.resume:
+            weight = prior
+        elif augment:
+            weight = 0.20
+        elif staged:
+            weight = 0.05
+        else:
+            weight = 0.0
     if args.resume and weight != prior:
         parser.error("Cannot change mirror weight on resume.")
-    if staged and (not grouped or not 0 < weight < float("inf")):
-        parser.error("Stage training requires --grouped and positive mirror weight.")
-    if not staged and (refined or weight != 0):
+    if not (0.0 <= weight < float("inf")):
+        parser.error("Mirror weight must be finite and nonnegative.")
+    if staged and not grouped:
+        parser.error("Stage training requires --grouped.")
+    if staged and not augment and weight <= 0.0:
+        parser.error(
+            "Stage training requires --mirror-augment or positive mirror weight."
+        )
+    if not staged and (refined or narrow or augment or weight != 0):
         parser.error("Refined rewards and symmetry require --stage-sampling.")
-    return staged, refined, weight
+    if refined and narrow:
+        parser.error("Cannot combine --refined-rewards with --narrow-hurdle.")
+    return staged, refined, narrow, augment, weight
 
 
 def main() -> None:
@@ -589,10 +619,45 @@ def main() -> None:
         help="PPO mean-action symmetry loss coefficient (stage training only).",
     )
     parser.add_argument(
+        "--mirror-augment",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Augment PPO and AMP updates with sagittally reflected transitions.",
+    )
+    parser.add_argument(
         "--refined-rewards",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Use the transfer, torso and foot costs in stage training.",
+    )
+    parser.add_argument(
+        "--narrow-hurdle",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Soften/narrow the hurdle window with in-window lift and swing cap.",
+    )
+    parser.add_argument(
+        "--random-scenes",
+        type=int,
+        default=None,
+        help="Append N procedural tilted/gapped/narrow/corridor training scenes.",
+    )
+    parser.add_argument(
+        "--dr-profile",
+        choices=DR_PROFILES,
+        default=None,
+        help="Stage 2 domain randomization preset (none, teacher, or deploy).",
+    )
+    parser.add_argument(
+        "--dr-ramp-iters",
+        type=int,
+        default=None,
+        help="Linearly ramp DR strength from 0 to 1 over this many PPO iters.",
+    )
+    parser.add_argument(
+        "--init-critic",
+        action="store_true",
+        help="Also warm-start the critic and freeze obs normalizer on --init-from.",
     )
     parser.add_argument(
         "--amp-style-weight",
@@ -603,6 +668,30 @@ def main() -> None:
         "--amp-softplus-tau",
         type=float,
         help="Smooth the AMP reward floor (zero preserves hard clipping).",
+    )
+    parser.add_argument(
+        "--entropy-coef",
+        type=float,
+        default=None,
+        help="PPO entropy bonus coefficient (default 0.005).",
+    )
+    parser.add_argument(
+        "--amp-input-noise",
+        type=float,
+        default=None,
+        help="Gaussian instance noise std on normalized AMP disc inputs.",
+    )
+    parser.add_argument(
+        "--amp-disc-target-loss",
+        type=float,
+        default=None,
+        help="Soft-gate adversarial AMP loss below this threshold (0 disables).",
+    )
+    parser.add_argument(
+        "--amp-replay-size",
+        type=int,
+        default=None,
+        help="Override AMP discriminator replay buffer capacity.",
     )
     parser.add_argument("--bc-steps", type=int, default=None)
     parser.add_argument(
@@ -635,7 +724,14 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.mode == "eval":
-        if args.amp_style_weight is not None or args.amp_softplus_tau is not None:
+        if (
+            args.amp_style_weight is not None
+            or args.amp_softplus_tau is not None
+            or args.entropy_coef is not None
+            or args.amp_input_noise is not None
+            or args.amp_disc_target_loss is not None
+            or args.amp_replay_size is not None
+        ):
             parser.error("AMP reward settings are training options only.")
         if (
             args.guided_bank
@@ -644,7 +740,13 @@ def main() -> None:
             or args.grouped
             or args.stage_sampling is not None
             or args.refined_rewards is not None
+            or args.narrow_hurdle is not None
+            or args.mirror_augment is not None
             or args.mirror_weight is not None
+            or args.random_scenes is not None
+            or args.dr_profile is not None
+            or args.dr_ramp_iters is not None
+            or args.init_critic
         ):
             parser.error("Guidance is training-only.")
         if args.progress_control is not None:
@@ -719,6 +821,10 @@ def main() -> None:
     saved_amp = resume_meta.get("saved_amp", {})
     style_weight = args.amp_style_weight
     tau = args.amp_softplus_tau
+    entropy_coef = args.entropy_coef
+    amp_input_noise = args.amp_input_noise
+    disc_target_loss = args.amp_disc_target_loss
+    amp_replay_size = args.amp_replay_size
     if args.resume:
         if style_weight is not None and style_weight != saved_amp.get(
             "style_reward_weight"
@@ -726,39 +832,96 @@ def main() -> None:
             parser.error("Cannot change AMP reward weights on resume.")
         if tau is not None and tau != saved_amp.get("style_softplus_tau", 0.0):
             parser.error("Cannot change AMP reward smoothing on resume.")
+        saved_ent = resume_meta.get("saved_entropy_coef", 0.005)
+        if entropy_coef is not None and entropy_coef != saved_ent:
+            parser.error("Cannot change --entropy-coef on resume.")
+        saved_noise = saved_amp.get("input_noise_std", 0.02)
+        if amp_input_noise is not None and amp_input_noise != saved_noise:
+            parser.error("Cannot change --amp-input-noise on resume.")
+        saved_target = saved_amp.get("disc_target_loss", 0.0)
+        if disc_target_loss is not None and disc_target_loss != saved_target:
+            parser.error("Cannot change --amp-disc-target-loss on resume.")
+        saved_replay = saved_amp.get("replay_buffer_size")
+        if (
+            amp_replay_size is not None
+            and saved_replay is not None
+            and amp_replay_size != saved_replay
+        ):
+            parser.error("Cannot change --amp-replay-size on resume.")
         style_weight = saved_amp.get("style_reward_weight")
         tau = saved_amp.get("style_softplus_tau", 0.0)
+        entropy_coef = saved_ent
+        amp_input_noise = saved_noise
+        disc_target_loss = saved_target
+        amp_replay_size = saved_replay
+    if entropy_coef is None:
+        entropy_coef = 0.005
+    if amp_input_noise is None:
+        amp_input_noise = 0.02
+    if disc_target_loss is None:
+        disc_target_loss = 0.0
     if style_weight is not None and not 0 <= style_weight <= 1:
         parser.error("--amp-style-weight must be in [0, 1].")
     if tau is not None and not 0 <= tau < float("inf"):
         parser.error("--amp-softplus-tau must be finite and nonnegative.")
+    if not 0 <= entropy_coef < float("inf"):
+        parser.error("--entropy-coef must be finite and nonnegative.")
+    if not 0 <= amp_input_noise < float("inf"):
+        parser.error("--amp-input-noise must be finite and nonnegative.")
+    if not 0 <= disc_target_loss < float("inf"):
+        parser.error("--amp-disc-target-loss must be finite and nonnegative.")
+    if amp_replay_size is not None and amp_replay_size < 1:
+        parser.error("--amp-replay-size must be positive.")
     saved_progress = resume_meta.get("env_options", {}).get(
         "progress_control", False
     )
     progress = (
         saved_progress if args.progress_control is None else args.progress_control
     )
+    if args.init_critic and not args.init_from:
+        parser.error("--init-critic requires --init-from.")
     guided = args.guided_bank is not None
     if guided:
-        if args.init_from or args.progress_control is False:
-            parser.error(
-                "Guided training requires progress control without init-from."
-            )
+        if args.progress_control is False:
+            parser.error("Guided training requires progress control.")
+        if args.init_from and args.bc_steps not in (None, 0):
+            parser.error("Cannot run BC warm-start together with --init-from.")
         progress = True
     elif args.bc_steps is not None:
         parser.error("BC requires --guided-bank.")
-    bc_steps = (
-        (
-            args.bc_steps
-            if args.bc_steps is not None
-            else resume_meta.get("bc_steps", 3000)
+    if args.init_from:
+        bc_steps = 0
+    else:
+        bc_steps = (
+            (
+                args.bc_steps
+                if args.bc_steps is not None
+                else resume_meta.get("bc_steps", 3000)
+            )
+            if guided
+            else 0
         )
-        if guided
-        else 0
-    )
     old_opts = resume_meta.get("env_options", {})
     if args.resume:
         project_feet = old_opts.get("project_foot_guidance", False)
+    saved_random = old_opts.get("random_scenes", 0)
+    random_scenes = (
+        saved_random if args.random_scenes is None else args.random_scenes
+    )
+    if args.resume and random_scenes != saved_random:
+        parser.error("Cannot change --random-scenes on resume.")
+    if random_scenes < 0:
+        parser.error("--random-scenes must be nonnegative.")
+    saved_dr = old_opts.get("dr_profile", "none")
+    dr_profile = saved_dr if args.dr_profile is None else args.dr_profile
+    if args.resume and dr_profile != saved_dr:
+        parser.error("Cannot change --dr-profile on resume.")
+    saved_ramp = resume_meta.get("saved_dr_ramp_iters", 0)
+    dr_ramp_iters = saved_ramp if args.dr_ramp_iters is None else args.dr_ramp_iters
+    if args.resume and dr_ramp_iters != saved_ramp:
+        parser.error("Cannot change --dr-ramp-iters on resume.")
+    if dr_ramp_iters < 0:
+        parser.error("--dr-ramp-iters must be nonnegative.")
     compact_obs = (
         old_opts.get("compact_obs", False) if args.resume else bool(args.compact_obs)
     )
@@ -772,9 +935,13 @@ def main() -> None:
     )
     if args.resume and grouped != old_opts.get("grouped", False):
         parser.error("Cannot change environment groups on resume.")
-    stage_sampling, refined, mirror_weight = _stage_settings(
-        args, resume_meta, grouped, parser
-    )
+    (
+        stage_sampling,
+        refined,
+        narrow_hurdle,
+        mirror_augment,
+        mirror_weight,
+    ) = _stage_settings(args, resume_meta, grouped, parser)
     if grouped:
         if not (
             guided
@@ -802,7 +969,7 @@ def main() -> None:
         parser.error("Standing practice requires a subset of guided resume slots.")
     if old_opts.get("terminal_balance") and not stand_fraction:
         parser.error("Cannot discard terminal control on resume.")
-    if guided and bc_steps < 1:
+    if guided and not args.init_from and bc_steps < 1:
         parser.error("Use positive BC steps.")
     if args.resume and progress != saved_progress:
         parser.error("Cannot change progress control on resume.")
@@ -822,16 +989,16 @@ def main() -> None:
         v6=v6,
         include_steps=args.include_steps,
         grouped=grouped,
+        random_scenes=random_scenes,
     )
     manifest = load_scene_manifest(train_manifest_path)
     if resume_meta.get("scene_identity", manifest.identity) != manifest.identity:
         raise ValueError("Resume scene identity mismatch.")
     # The verified control library covers only the unchanged prefix. The new
     # layouts are never paired with controls or states from another scene.
+    extra_count = len(extra_records()) + random_scenes
     expert_manifest = (
-        SceneManifest(manifest.scenes[: -len(extra_records())])
-        if grouped
-        else manifest
+        SceneManifest(manifest.scenes[:-extra_count]) if grouped else manifest
     )
     labels = (
         GuidedBank(args.guided_bank, expert_manifest, args.device)
@@ -899,6 +1066,9 @@ def main() -> None:
         grouped=grouped,
         stage_sampling=stage_sampling,
         refined_rewards=refined,
+        narrow_hurdle=narrow_hurdle,
+        dr_profile=dr_profile,
+        random_scenes=random_scenes,
         rsi_prob=0.5,
         rsi_category_weights=(("locomotion", 1.0),),
     )
@@ -926,6 +1096,9 @@ def main() -> None:
     cfg = AmpPpoConfig(
         iterations=iters,
         mirror_weight=mirror_weight,
+        mirror_augment=mirror_augment,
+        dr_ramp_iters=dr_ramp_iters,
+        init_load_critic=args.init_critic,
         bc_steps=bc_steps,
         init_noise_std=0.2 if guided else 0.8,
         min_learning_rate=1e-5 if guided else 5e-5,
@@ -934,19 +1107,23 @@ def main() -> None:
         epochs=5,
         mini_batches=8,
         learning_rate=args.learning_rate,
+        entropy_coef=entropy_coef,
         save_interval=save_int,
         seed=args.seed,
         low_noise_cohort=progress,
         amp=AmpConfig(
             contextual=v6,
-            replay_buffer_size=replay_capacity,
+            replay_buffer_size=(
+                replay_capacity if amp_replay_size is None else amp_replay_size
+            ),
             style_reward_weight=style_w,
             style_softplus_tau=0.0 if tau is None else tau,
+            disc_target_loss=disc_target_loss,
             task_reward_weight=task_w,
             discriminator_lr=5e-5,
             grad_penalty_weight=10.0,
             disc_hidden_dims=(512, 256),
-            input_noise_std=0.02,
+            input_noise_std=amp_input_noise,
             disc_batch_size=1024,
             disc_updates_per_iter=2,
             category_weights=cat_weights,
@@ -963,7 +1140,7 @@ def main() -> None:
             on_metrics = partial(write_scalars, writer)
             print(f"TensorBoard: {log_dir}", flush=True)
         cloning = None
-        if labels is not None:
+        if labels is not None and bc_steps > 0:
             print("Building train-only BC observations", labels.digest, flush=True)
             env.reset()
             cloning = ActionCloning(

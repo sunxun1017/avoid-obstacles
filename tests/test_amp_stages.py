@@ -218,3 +218,18 @@ def test_cache_wrap_keeps_states_aligned():
     assert torch.equal(cache.scene.sort().values, torch.arange(64, 320))
     assert torch.equal(cache.scene + 1, cache.goal)
     assert torch.equal(cache.state[:, 2].long(), cache.scene)
+
+
+def test_entrance_arrival_hold_caps_dwell_and_resets_on_draw(grouped):
+    g, _ = grouped
+    ids = torch.arange(N)
+    g.draw(ids)
+    entry = g.source == 0
+    assert entry.any()
+    not_cleared = torch.zeros(N, dtype=torch.bool)
+    arrived = entry.clone()
+    for _ in range(299):
+        assert not g.deadline(not_cleared, ids * 0, arrived=arrived)[entry].any()
+    assert g.deadline(not_cleared, ids * 0, arrived=arrived)[entry].all()
+    g.draw(ids[entry])
+    assert not g.arrival_hold[entry].any()

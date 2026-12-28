@@ -35,8 +35,11 @@ class AmpConfig:
     category_weights: dict[str, float] | None = None
     contextual: bool = False
     style_softplus_tau: float = 0.0  # Zero preserves the hard floor in old runs.
+    disc_target_loss: float = 0.0  # Zero disables adversarial loss gating.
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.disc_target_loss) or self.disc_target_loss < 0.0:
+            raise ValueError("disc_target_loss must be finite and nonnegative.")
         if not math.isfinite(self.style_softplus_tau) or self.style_softplus_tau < 0:
             raise ValueError(
                 "AMP Softplus temperature must be finite and nonnegative."
@@ -226,17 +229,38 @@ class AmpDiscriminator(nn.Module):
         """Return raw discriminator logits [B, 1]."""
         return self._score(self._encode(s_t, s_next), context)
 
-    @torch.no_grad()
-    def predict_style_reward(
-        self, s_t: Tensor, s_next: Tensor, context: Tensor | None = None
-    ) -> Tensor:
-        """Apply a hard or smoothed zero floor to the least-squares style score."""
-        logits = self.forward(s_t, s_next, context).squeeze(-1)
+    def _logits_to_style_reward(self, logits: Tensor) -> Tensor:
         score = 1.0 - 0.25 * (logits - 1.0).square()
         tau = self.config.style_softplus_tau
         if tau == 0.0:
             return score.clamp_min(0.0)
         return nn.functional.softplus(score, beta=1.0 / tau).clamp_max(1.0)
+
+    @torch.no_grad()
+    def predict_style_reward(
+        self,
+        s_t: Tensor,
+        s_next: Tensor,
+        context: Tensor | None = None,
+        *,
+        hurdle_blend: Tensor | None = None,
+    ) -> Tensor:
+        """Apply a hard or smoothed zero floor to the least-squares style score."""
+        if hurdle_blend is None or not self.config.contextual:
+            logits = self.forward(s_t, s_next, context).squeeze(-1)
+            return self._logits_to_style_reward(logits)
+        if context is None or context.shape != hurdle_blend.shape:
+            raise ValueError(
+                "Blended style reward requires matching context and weights."
+            )
+        all_logits = self.head(self.trunk(self._encode(s_t, s_next)))
+        all_rewards = self._logits_to_style_reward(all_logits)
+        base = all_rewards.gather(-1, context.unsqueeze(-1)).squeeze(-1)
+        blended = (1.0 - hurdle_blend) * all_rewards[
+            :, 0
+        ] + hurdle_blend * all_rewards[:, 2]
+        active = (hurdle_blend > 0.0) & (hurdle_blend < 1.0)
+        return torch.where(active, blended, base)
 
     def combine_rewards(self, task_reward: Tensor, style_reward: Tensor) -> Tensor:
         """Linearly blend task reward and AMP style reward."""
@@ -283,14 +307,24 @@ class AmpDiscriminator(nn.Module):
         grad_pen = 0.5 * grad.square().sum(dim=-1).mean()
         logit_reg = self.head.weight.square().sum(dim=-1).mean()
 
+        if self.config.disc_target_loss > 0.0:
+            floor = 0.65 * self.config.disc_target_loss
+            span = max(self.config.disc_target_loss - floor, 1e-6)
+            adv_gate = float(
+                ((amp_loss.detach() - floor) / span).clamp(0.0, 1.0).item()
+            )
+        else:
+            adv_gate = 1.0
+
         total_loss = (
-            amp_loss
+            adv_gate * amp_loss
             + self.config.grad_penalty_weight * grad_pen
             + self.config.logit_reg_weight * logit_reg
         )
         metrics = {
             "amp/total_loss": float(total_loss.detach().item()),
             "amp/disc_loss": float(amp_loss.detach().item()),
+            "amp/adv_gate": adv_gate,
             "amp/grad_pen": float(grad_pen.detach().item()),
             "amp/expert_logit": float(expert_logits.detach().mean().item()),
             "amp/policy_logit": float(policy_logits.detach().mean().item()),

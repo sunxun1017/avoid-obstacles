@@ -23,7 +23,12 @@ from embodied_learning.algorithms.amp import (
 from embodied_learning.algorithms.amp_cloning import ActionCloning
 from embodied_learning.data.amp_groups import GROUP_NAMES
 from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES, AmpMotionBank
-from embodied_learning.data.amp_symmetry import mirror_joints, mirror_obs
+from embodied_learning.data.amp_symmetry import (
+    mirror_amp_obs,
+    mirror_joints,
+    mirror_obs,
+    symmetrize_joint_scale,
+)
 from embodied_learning.tasks.amp_balance import parking_schedule
 
 
@@ -68,10 +73,15 @@ class AmpPpoConfig:
     low_noise_cohort: bool = False
     bc_steps: int = 0
     mirror_weight: float = 0.0
+    mirror_augment: bool = False
+    dr_ramp_iters: int = 0
+    init_load_critic: bool = False
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.mirror_weight) or self.mirror_weight < 0:
             raise ValueError("Mirror weight must be finite and nonnegative.")
+        if self.dr_ramp_iters < 0:
+            raise ValueError("dr_ramp_iters must be nonnegative.")
         if self.iterations < 1 or self.rollout_steps < 2:
             raise ValueError("iterations >= 1 and rollout_steps >= 2 required.")
         if self.epochs < 1 or self.mini_batches < 1:
@@ -248,6 +258,23 @@ class _RolloutCounts:
                 )
             },
         }
+
+
+def _gaussian_kl(
+    old_mu: Tensor, old_sd: Tensor, new_mu: Tensor, new_sd: Tensor
+) -> Tensor:
+    """Compute mean diagonal Gaussian KL(old || new) across a batch."""
+    old_s = old_sd.clamp_min(1e-6)
+    new_s = new_sd.clamp_min(1e-6)
+    return (
+        (
+            torch.log(new_s / old_s)
+            + (old_s.square() + (old_mu - new_mu).square()) / (2.0 * new_s.square())
+            - 0.5
+        )
+        .sum(dim=-1)
+        .mean()
+    )
 
 
 def _adjust_ppo_lr(
@@ -429,9 +456,13 @@ def train_amp_ppo(
         or (cloning and init_from)
     ):
         raise ValueError("BC requires guided labels and fresh or resumed training.")
-    mirror = config.mirror_weight > 0
+    mirror = config.mirror_weight > 0 or config.mirror_augment
     if mirror and (env.obs_dim, env.action_dim) != (175, 29):
-        raise ValueError("Mirror loss requires compact G1 observations and actions.")
+        raise ValueError(
+            "Mirror symmetry requires compact G1 observations and actions."
+        )
+    if config.mirror_augment and config.amp.frame_dim != 83:
+        raise ValueError("Mirror augmentation requires 83-D G1 AMP frames.")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(config.seed)
@@ -465,6 +496,12 @@ def train_amp_ppo(
             raise ValueError("Cannot change the PPO exploration schedule on resume.")
         if ckpt["config"].get("mirror_weight", 0.0) != config.mirror_weight:
             raise ValueError("Cannot change mirror weight on resume.")
+        if ckpt["config"].get("mirror_augment", False) != config.mirror_augment:
+            raise ValueError("Cannot change mirror augmentation on resume.")
+        if ckpt["config"].get("dr_ramp_iters", 0) != config.dr_ramp_iters:
+            raise ValueError("Cannot change dr_ramp_iters on resume.")
+        if ckpt["config"].get("entropy_coef", 0.005) != config.entropy_coef:
+            raise ValueError("Cannot change entropy_coef on resume.")
         if ckpt["config"].get("bc_steps", 0) != config.bc_steps:
             raise ValueError("Cannot change BC settings on resume.")
         ac.load_state_dict(ckpt["actor_critic"], strict=True)
@@ -487,9 +524,12 @@ def train_amp_ppo(
                 f"{ckpt['action_dim']}) vs env=({env.obs_dim}, {env.action_dim})."
             )
         src_ac: dict[str, Tensor] = ckpt["actor_critic"]
-        expected_keys = {
-            k for k in ac.state_dict() if k.startswith(("obs_normalizer.", "actor."))
-        }
+        prefixes = (
+            ("obs_normalizer.", "actor.", "critic.")
+            if config.init_load_critic
+            else ("obs_normalizer.", "actor.")
+        )
+        expected_keys = {k for k in ac.state_dict() if k.startswith(prefixes)}
         missing = expected_keys - set(src_ac)
         if missing:
             raise ValueError(
@@ -498,11 +538,12 @@ def train_amp_ppo(
         transfer = {k: src_ac[k] for k in expected_keys}
         ac.load_state_dict(transfer, strict=False)
         if "log_std" in src_ac:
+            lo, hi = (0.10, 0.22) if config.init_load_critic else (0.25, 0.55)
             with torch.no_grad():
                 ac.log_std.copy_(
                     src_ac["log_std"]
                     .to(device=device, dtype=ac.log_std.dtype)
-                    .clamp(math.log(0.25), math.log(0.55))
+                    .clamp(math.log(lo), math.log(hi))
                 )
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
 
@@ -554,6 +595,16 @@ def train_amp_ppo(
     groups = getattr(getattr(env, "state", None), "groups", None)
     if groups is not None:
         groups.stage = int(start_iter >= 1000)
+    dr_cfg = getattr(env, "dr_cfg", None)
+    dr_enabled = bool(dr_cfg is not None and getattr(dr_cfg, "enabled", False))
+    set_dr_strength = getattr(env, "set_dr_strength", None)
+    if dr_enabled and callable(set_dr_strength):
+        init_dr = (
+            min(1.0, start_iter / config.dr_ramp_iters)
+            if config.dr_ramp_iters > 0
+            else 1.0
+        )
+        set_dr_strength(init_dr)
     obs = env.reset()
     if parking is not None:
         print(
@@ -576,9 +627,18 @@ def train_amp_ppo(
     scales = None
     if config.low_noise_cohort:
         scales = torch.ones(n_envs, 1, device=device)
+    freeze_norm = cloning is not None or config.init_load_critic
     for it in range(start_iter, start_iter + config.iterations):
         if groups is not None:
             groups.stage = int(it >= 1000)
+        dr_strength: float | None = None
+        if dr_enabled and callable(set_dr_strength):
+            dr_strength = (
+                min(1.0, (it + 1) / config.dr_ramp_iters)
+                if config.dr_ramp_iters > 0
+                else 1.0
+            )
+            set_dr_strength(dr_strength)
         if scales is not None:
             quiet, cap = exploration_schedule(it)
             if cloning is not None:
@@ -595,7 +655,7 @@ def train_amp_ppo(
 
         for step_idx in range(t_steps):
             obs_buf[step_idx] = obs
-            if cloning is None:
+            if not freeze_norm:
                 ac.obs_normalizer.update(
                     torch.cat((obs, mirror_obs(obs))) if mirror else obs
                 )
@@ -613,7 +673,18 @@ def train_amp_ppo(
                 if config.amp.contextual
                 else None
             )
-            style_rew = disc.predict_style_reward(amp_s_t, amp_s_next, context)
+            hurdle_blend = infos.get("amp_hurdle_blend")
+            style_rew = disc.predict_style_reward(
+                amp_s_t, amp_s_next, context, hurdle_blend=hurdle_blend
+            )
+            if config.mirror_augment:
+                style_mir = disc.predict_style_reward(
+                    mirror_amp_obs(amp_s_t),
+                    mirror_amp_obs(amp_s_next),
+                    context,
+                    hurdle_blend=hurdle_blend,
+                )
+                style_rew = 0.5 * (style_rew + style_mir)
             if amp_style_scale is not None:
                 style_rew = style_rew * amp_style_scale
             if stand_style_sub is not None:
@@ -625,8 +696,13 @@ def train_amp_ppo(
                 ids = infos["practice_timeout"]
                 if ids.numel():
                     with torch.no_grad():
-                        x = ac.obs_normalizer.normalize(infos["practice_final_obs"])
-                        total_rew[ids] += config.gamma * ac.critic(x).squeeze(-1)
+                        final_obs = infos["practice_final_obs"]
+                        x = ac.obs_normalizer.normalize(final_obs)
+                        v_final = ac.critic(x).squeeze(-1)
+                        if config.mirror_augment:
+                            xm = ac.obs_normalizer.normalize(mirror_obs(final_obs))
+                            v_final = 0.5 * (v_final + ac.critic(xm).squeeze(-1))
+                        total_rew[ids] += config.gamma * v_final
 
             act_buf[step_idx] = action
             logp_buf[step_idx] = logp
@@ -649,6 +725,9 @@ def train_amp_ppo(
 
         with torch.no_grad():
             _, last_val = ac._dist(obs)
+            if config.mirror_augment:
+                _, last_val_m = ac._dist(mirror_obs(obs))
+                last_val = 0.5 * (last_val + last_val_m)
             adv_buf = torch.zeros_like(rew_buf)
             gae = torch.zeros(n_envs, device=device)
             for t in reversed(range(t_steps)):
@@ -671,6 +750,32 @@ def train_amp_ppo(
 
         total_batch = flat_obs.shape[0]
         mb_size = max(1, total_batch // config.mini_batches)
+        flat_logp_m = flat_val_m = flat_mu_m = flat_sd_m = None
+        if config.mirror_augment:
+            # Capture theta_old outputs on reflected rollout states once per iter
+            # so augmented PPO ratios and KL start cleanly at 1 and 0 on epoch 0.
+            flat_logp_m = torch.empty_like(flat_logp)
+            flat_val_m = torch.empty_like(flat_val)
+            flat_mu_m = torch.empty_like(flat_mu)
+            flat_sd_m = torch.empty_like(flat_sd)
+            with torch.no_grad():
+                for start in range(0, total_batch, mb_size):
+                    end = min(start + mb_size, total_batch)
+                    sl = slice(start, end)
+                    s_mb = (
+                        scales[torch.arange(start, end, device=device) % n_envs]
+                        if scales is not None
+                        else None
+                    )
+                    lp_m, _, v_m, mu_m, sd_m = ac.evaluate(
+                        mirror_obs(flat_obs[sl]),
+                        mirror_joints(flat_act[sl]),
+                        s_mb,
+                    )
+                    flat_logp_m[sl] = lp_m
+                    flat_val_m[sl] = v_m
+                    flat_mu_m[sl] = mu_m
+                    flat_sd_m[sl] = sd_m
         pi_loss_acc = 0.0
         vf_loss_acc = 0.0
         kl_acc = 0.0
@@ -682,11 +787,12 @@ def train_amp_ppo(
             perm = torch.randperm(total_batch, device=device)
             for start in range(0, total_batch, mb_size):
                 idx = perm[start : start + mb_size]
+                mb_scales = scales[idx % n_envs] if scales is not None else None
                 new_logp, entropy, new_val, new_mu, new_sd = ac.evaluate(
                     flat_obs[idx],
                     flat_act[idx],
                     # The rollout is flattened time-major, then shuffled.
-                    scales[idx % n_envs] if scales is not None else None,
+                    mb_scales,
                 )
                 ratio = (new_logp - flat_logp[idx]).exp()
                 surr1 = -flat_adv[idx] * ratio
@@ -703,6 +809,36 @@ def train_amp_ppo(
                     (val_clipped - flat_ret[idx]).square(),
                 ).mean()
                 ent_loss = entropy.mean()
+                new_mu_m = new_sd_m = None
+                if config.mirror_augment:
+                    assert (
+                        flat_logp_m is not None
+                        and flat_val_m is not None
+                        and flat_mu_m is not None
+                        and flat_sd_m is not None
+                    )
+                    new_logp_m, entropy_m, new_val_m, new_mu_m, new_sd_m = (
+                        ac.evaluate(
+                            mirror_obs(flat_obs[idx]),
+                            mirror_joints(flat_act[idx]),
+                            mb_scales,
+                        )
+                    )
+                    ratio_m = (new_logp_m - flat_logp_m[idx]).exp()
+                    surr1_m = -flat_adv[idx] * ratio_m
+                    surr2_m = -flat_adv[idx] * ratio_m.clamp(
+                        1.0 - config.clip_param, 1.0 + config.clip_param
+                    )
+                    pi_loss = 0.5 * (pi_loss + torch.max(surr1_m, surr2_m).mean())
+                    val_clipped_m = flat_val_m[idx] + (
+                        new_val_m - flat_val_m[idx]
+                    ).clamp(-config.clip_param, config.clip_param)
+                    vf_loss_m = torch.max(
+                        (new_val_m - flat_ret[idx]).square(),
+                        (val_clipped_m - flat_ret[idx]).square(),
+                    ).mean()
+                    vf_loss = 0.5 * (vf_loss + vf_loss_m)
+                    ent_loss = 0.5 * (ent_loss + entropy_m.mean())
                 loss = (
                     pi_loss
                     + config.value_loss_coef * vf_loss
@@ -714,36 +850,40 @@ def train_amp_ppo(
                     loss = loss + max(0.1, 1.0 - it / 500) * bc_loss
                     bc_error += bc_loss.detach()
                 if mirror:
-                    # The minibatch is already shuffled. Use a bounded subset to
-                    # regularize the actor only. Keep the PPO ratios on-policy.
-                    sub = idx[:512]
-                    reflected = ac.obs_normalizer.normalize(
-                        mirror_obs(flat_obs[sub])
-                    )
-                    mismatch = ac.actor(reflected) - mirror_joints(
-                        new_mu[: len(sub)]
-                    )
+                    if new_mu_m is not None:
+                        mismatch = new_mu_m - mirror_joints(new_mu)
+                    else:
+                        # The minibatch is already shuffled. Use a bounded subset
+                        # to regularize the actor only. Keep PPO ratios on-policy.
+                        sub = idx[:512]
+                        reflected = ac.obs_normalizer.normalize(
+                            mirror_obs(flat_obs[sub])
+                        )
+                        mismatch = ac.actor(reflected) - mirror_joints(
+                            new_mu[: len(sub)]
+                        )
                     symmetry_loss = mismatch.square().mean()
-                    loss = loss + config.mirror_weight * symmetry_loss
+                    if config.mirror_weight > 0:
+                        loss = loss + config.mirror_weight * symmetry_loss
                     mirror_error += symmetry_loss.detach()
                 ppo_opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(ac.parameters(), config.max_grad_norm)
                 ppo_opt.step()
+                if config.mirror_augment:
+                    with torch.no_grad():
+                        ac.log_std.copy_(symmetrize_joint_scale(ac.log_std))
 
                 with torch.no_grad():
-                    old_sd = flat_sd[idx].clamp_min(1e-6)
-                    new_sd_c = new_sd.clamp_min(1e-6)
-                    kl = (
-                        (
-                            torch.log(new_sd_c / old_sd)
-                            + (old_sd.square() + (flat_mu[idx] - new_mu).square())
-                            / (2.0 * new_sd_c.square())
-                            - 0.5
+                    kl = _gaussian_kl(flat_mu[idx], flat_sd[idx], new_mu, new_sd)
+                    if new_mu_m is not None and new_sd_m is not None:
+                        assert flat_mu_m is not None and flat_sd_m is not None
+                        kl = 0.5 * (
+                            kl
+                            + _gaussian_kl(
+                                flat_mu_m[idx], flat_sd_m[idx], new_mu_m, new_sd_m
+                            )
                         )
-                        .sum(dim=-1)
-                        .mean()
-                    )
                     kl_val = float(kl.item())
                     _adjust_ppo_lr(ppo_opt, config, kl_val)
 
@@ -770,17 +910,25 @@ def train_amp_ppo(
         sampled_contexts: list[Tensor] = []
         if replay.size > 0:
             bsz = min(config.amp.disc_batch_size, replay.size)
+            draw = max(1, bsz // 2) if config.mirror_augment else bsz
             for _ in range(config.amp.disc_updates_per_iter):
                 if config.amp.contextual:
-                    pol_t, pol_n, context = replay.sample_with_context(bsz)
+                    pol_t, pol_n, context = replay.sample_with_context(draw)
                     exp_t, exp_n = motion_bank.sample_context_transitions(context)
+                    if config.mirror_augment:
+                        context = torch.cat((context, context), dim=0)
                     sampled_contexts.append(context)
                 else:
                     context = None
-                    pol_t, pol_n = replay.sample(bsz)
+                    pol_t, pol_n = replay.sample(draw)
                     exp_t, exp_n = motion_bank.sample_transitions(
-                        bsz, category_weights=config.amp.category_weights
+                        draw, category_weights=config.amp.category_weights
                     )
+                if config.mirror_augment:
+                    pol_t = torch.cat((pol_t, mirror_amp_obs(pol_t)), dim=0)
+                    pol_n = torch.cat((pol_n, mirror_amp_obs(pol_n)), dim=0)
+                    exp_t = torch.cat((exp_t, mirror_amp_obs(exp_t)), dim=0)
+                    exp_n = torch.cat((exp_n, mirror_amp_obs(exp_n)), dim=0)
                 disc.normalizer.update(pol_t)
                 disc.normalizer.update(exp_t)
                 disc_loss, disc_metrics = disc.compute_loss(
@@ -833,6 +981,8 @@ def train_amp_ppo(
             }
         if groups is not None:
             last_metrics["groups/mixed/stage"] = float(groups.stage)
+        if dr_strength is not None:
+            last_metrics["dr/strength"] = float(dr_strength)
         if cloning is not None:
             last_metrics["bc/replay_mse"] = float(bc_error) / max(n_mb, 1)
         if mirror:

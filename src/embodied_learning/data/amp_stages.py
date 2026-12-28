@@ -32,10 +32,15 @@ class PhaseTrainingGroups(TrainingGroups):
     ) -> None:
         super().__init__(manifest, len(bank.goals), n, device)
         scenes = manifest.scenes
+        expert_scenes = scenes[: self.expert_count]
         if any(
-            any(abs(p[1]) > 1e-6 for p in (*s.starts, *s.goals))
-            or any(abs(b.center[1]) > 1e-6 for b in s.boxes)
-            for s in scenes
+            s.allow_bypass
+            or any(abs(p[1]) > 1e-6 for p in (*s.starts, *s.goals))
+            or any(
+                abs(b.center[1]) > 1e-6 or b.yaw != 0.0 or b.roll != 0.0
+                for b in s.boxes
+            )
+            for s in expert_scenes
         ):
             raise ValueError("Reflected resets require laterally symmetric lanes.")
         if scenes[0].boxes or any(not s.boxes for s in scenes[1:]):
@@ -43,6 +48,7 @@ class PhaseTrainingGroups(TrainingGroups):
         self.source = torch.zeros_like(self.group)
         self.mirrored = torch.zeros_like(self.standing)
         self.policy_walk = torch.zeros_like(self.standing)
+        self.arrival_hold = torch.zeros_like(self.landing_steps)
         self._thresholds = bank.frames.new_tensor([0.25, 0.55, 0.85, 0.925])
         self._entry = bank.frames.new_tensor(
             [
@@ -115,7 +121,22 @@ class PhaseTrainingGroups(TrainingGroups):
             post_clear_steps=100,
             recovery_steps=150,
             arrival_steps=300,
+            entrance_hold_steps=300,
         )
+
+    def deadline(
+        self,
+        cleared: Tensor,
+        steps: Tensor,
+        *,
+        arrived: Tensor | None = None,
+    ) -> Tensor:
+        """Truncate practice windows and cap post-arrival entrance dwell."""
+        done = super().deadline(cleared, steps)
+        if arrived is not None:
+            self.arrival_hold.add_(((self.source == 0) & arrived).long())
+            done = done | (self.arrival_hold >= 300)
+        return done
 
     def draw(self, ids: Tensor) -> Tensor:
         """Select actual scene IDs before the simulator places the obstacles."""
@@ -128,6 +149,7 @@ class PhaseTrainingGroups(TrainingGroups):
         self.single[ids] = (source == 1) | (source == 2)
         self.mirrored[ids] = (source != 0) & (u[:, 1] < 0.5)
         self.landing_steps[ids] = 0
+        self.arrival_hold[ids] = 0
         # Full routes retain all layouts and the original mixed curriculum.
         kind = (u[:, 2] < 0.5).long()
         terrain = torch.where((source == 0) & (u[:, 3] < 0.5), 2, kind)

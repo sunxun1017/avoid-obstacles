@@ -34,7 +34,7 @@ class ProgressReward:
         safe: Tensor,
         *,
         braking: float,
-        target_step: float,
+        target_step: float | Tensor,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Return task shaping, style multiplier and sustained stall indication."""
         gain = (self.best - distance).clamp_min(0)

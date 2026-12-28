@@ -9,6 +9,7 @@ import torch
 from mjlab.actuator import BuiltinMotorActuatorCfg
 from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnv
+from mjlab.envs.mdp import dr as mjlab_dr
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import (
@@ -16,6 +17,7 @@ from mjlab.managers.observation_manager import (
     ObservationTermCfg,
 )
 from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.velocity.config.g1.env_cfgs import unitree_g1_flat_env_cfg
@@ -31,7 +33,10 @@ from embodied_learning.data.amp_groups import TrainingGroups
 from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank
 from embodied_learning.data.amp_stages import PhaseTrainingGroups
-from embodied_learning.data.field_scenes import SceneManifest
+from embodied_learning.data.field_scenes import (
+    SceneManifest,
+    box_quat_wxyz,
+)
 from embodied_learning.perception.voxel_heightmap import (
     VoxelHeightmapBank,
     rebuild_voxel_foot_guidance,
@@ -58,6 +63,10 @@ from embodied_learning.simulators.mjlab.field_traversal import _box_spec
 from embodied_learning.tasks.amp_balance import Parking, balance_terms
 from embodied_learning.tasks.amp_guided_reward import GuidedProgress
 from embodied_learning.tasks.amp_progress import ProgressReward
+from embodied_learning.tasks.amp_randomization import (
+    AmpDomainRandomizer,
+    randomization_profile,
+)
 from embodied_learning.tasks.cat_amp_reward import (
     AMP_FIELD_TASK_SCALES,
     AmpFieldRewardInputs,
@@ -110,6 +119,9 @@ class CatAmpEnvOptions:
     project_foot_guidance: bool = True
     stage_sampling: bool = False
     refined_rewards: bool = False
+    narrow_hurdle: bool = False
+    dr_profile: str = "none"
+    random_scenes: int = 0
 
     @property
     def obs_dim(self) -> int:
@@ -162,6 +174,23 @@ class _AmpFieldState:
             num_envs, dtype=torch.bool, device=device
         )
         self.progress: ProgressReward | None = None
+        self.randomizer: AmpDomainRandomizer | None = None
+        self.safe_start_y_max = torch.tensor(
+            [
+                min(
+                    (
+                        abs(b.center[1]) - b.half_size[1] - 0.35
+                        for b in s.boxes
+                        if (b.center[2] - b.half_size[2] <= 0.10)
+                        and (b.center[2] + b.half_size[2] >= 1.50)
+                    ),
+                    default=0.95,
+                )
+                for s in manifest.scenes
+            ],
+            dtype=torch.float32,
+            device=device,
+        ).clamp_min(0.0)
         self.generation = 0
 
 
@@ -201,6 +230,24 @@ def _reset_amp_scene(env: Any, env_ids: Tensor | None) -> None:
         roots[mask, :3] = starts + env.scene.env_origins[slots]
         state.goal_ids[slots] = goal_ids
         state.goals[slots] = roots.new_tensor(scene.goals)[goal_ids]
+
+    if state.randomizer is not None and state.randomizer.config.enabled:
+        state.randomizer.reset(env_ids)
+        cfg = state.randomizer.config
+        if (
+            not state.balanced_starts
+            and state.randomizer.strength > 0.0
+            and (cfg.start_y_range_m > 0.0 or cfg.start_yaw_range_rad > 0.0)
+        ):
+            dy, dyaw = state.randomizer.sample_start_offsets(count)
+            limit = state.safe_start_y_max[selected]
+            local_y = (roots[:, 1] - env.scene.env_origins[env_ids, 1] + dy).clamp(
+                -limit, limit
+            )
+            roots[:, 1] = local_y + env.scene.env_origins[env_ids, 1]
+            half = 0.5 * dyaw
+            roots[:, 3] = torch.cos(half)
+            roots[:, 6] = torch.sin(half)
 
     state.stood_once[env_ids] = False
     env.amp_geometry.reset(env_ids)
@@ -253,7 +300,7 @@ def _reset_amp_scene(env: Any, env_ids: Tensor | None) -> None:
     for scene_id, scene in enumerate(state.manifest.scenes):
         for box_id, box in enumerate(scene.boxes):
             pose = torch.zeros(count, 7, device=env.device)
-            pose[:, 3] = 1.0
+            pose[:, 3:7] = pose.new_tensor(box_quat_wxyz(box))
             pose[:, :3] = pose.new_tensor(box.center)
             pose[selected != scene_id, 2] = -100.0
             pose[:, :3] += env.scene.env_origins[env_ids]
@@ -306,6 +353,10 @@ class CatAmpEnv:
             raise ValueError("Stage sampling requires grouped training.")
         if self.options.refined_rewards and not self.options.stage_sampling:
             raise ValueError("Refined rewards require stage sampling.")
+        if self.options.narrow_hurdle and not self.options.stage_sampling:
+            raise ValueError("Narrow hurdle rewards require stage sampling.")
+        if self.options.narrow_hurdle and self.options.refined_rewards:
+            raise ValueError("Cannot combine narrow_hurdle with refined_rewards.")
         if self.options.grouped:
             if (
                 guided_bank is None
@@ -458,13 +509,32 @@ class CatAmpEnv:
         )
         cfg.commands = {}
         cfg.curriculum = {}
+        dr_cfg = randomization_profile(
+            self.options.dr_profile,
+            nominal_speed=self.options.target_speed_m_s,
+        )
+        if self.options.noise_level > dr_cfg.obs_noise_level:
+            dr_cfg = replace(dr_cfg, obs_noise_level=self.options.noise_level)
+        if self.options.random_pd and dr_cfg.pd_scale_delta == 0.0:
+            dr_cfg = replace(dr_cfg, pd_scale_delta=0.25)
+        if self.options.random_rfi and dr_cfg.rfi_multiplier == 0.0:
+            dr_cfg = replace(
+                dr_cfg, rfi_multiplier=self.options.rfi_amplitude_multiplier
+            )
+        self.dr_cfg = dr_cfg
+        use_pd = self.options.random_pd or dr_cfg.pd_scale_delta > 0.0
+        use_rfi = self.options.random_rfi or dr_cfg.rfi_multiplier > 0.0
         cfg.actions = {
             "joint_pos": WholeBodyAmpActionCfg(
                 entity_name="robot",
                 v6=self.options.v6,
-                random_pd=self.options.random_pd,
-                random_rfi=self.options.random_rfi,
-                rfi_amplitude_multiplier=self.options.rfi_amplitude_multiplier,
+                random_pd=use_pd,
+                random_rfi=use_rfi,
+                rfi_amplitude_multiplier=max(
+                    self.options.rfi_amplitude_multiplier, dr_cfg.rfi_multiplier
+                ),
+                pd_scale_delta=dr_cfg.pd_scale_delta if use_pd else 0.0,
+                action_delay_prob=dr_cfg.action_delay_prob,
             )
         }
         cfg.observations = {
@@ -476,9 +546,41 @@ class CatAmpEnv:
         }
         cfg.rewards = {"dummy": RewardTermCfg(func=_zero_rew, weight=1.0)}
         cfg.terminations = {"dummy": TerminationTermCfg(func=_false_term)}
-        cfg.events = {
+        events: dict[str, EventTermCfg] = {
             "reset_scene": EventTermCfg(func=_reset_amp_scene, mode="reset")
         }
+        if dr_cfg.friction_range is not None:
+            foot_geoms = tuple(
+                f"{side}_foot{i}_collision"
+                for side in ("left", "right")
+                for i in range(1, 8)
+            )
+            events["foot_friction"] = EventTermCfg(
+                func=mjlab_dr.geom_friction,
+                mode="startup",
+                params={
+                    "asset_cfg": SceneEntityCfg("robot", geom_names=foot_geoms),
+                    "operation": "abs",
+                    "ranges": dr_cfg.friction_range,
+                    "shared_random": True,
+                },
+            )
+        if dr_cfg.torso_com_offset_m > 0.0:
+            c_off = dr_cfg.torso_com_offset_m
+            events["base_com"] = EventTermCfg(
+                func=mjlab_dr.body_com_offset,
+                mode="startup",
+                params={
+                    "asset_cfg": SceneEntityCfg("robot", body_names=("torso_link",)),
+                    "operation": "add",
+                    "ranges": {
+                        0: (-c_off, c_off),
+                        1: (-c_off, c_off),
+                        2: (-c_off, c_off),
+                    },
+                },
+            )
+        cfg.events = events
 
         state = _AmpFieldState(
             manifest,
@@ -516,13 +618,26 @@ class CatAmpEnv:
             )
             state.progress = reward_cls(self.num_envs, count, self.device)
 
+        narrow_hurdle = self.options.narrow_hurdle
+
+        self.randomizer = AmpDomainRandomizer(
+            self.dr_cfg,
+            self.num_envs,
+            self.device,
+            nominal_speed=self.options.target_speed_m_s,
+        )
+        state.randomizer = self.randomizer
+
         class _NativeAmpEnv(ManagerBasedRlEnv):
             def __init__(self) -> None:
                 self.amp_field_state = state
                 super().__init__(cfg=cfg, device=str(device))
                 self.amp_contacts = AmpContacts(self, step_entities)
                 self.amp_geometry = AmpGeometry(
-                    self, manifest, state.is_step_scene_lut
+                    self,
+                    manifest,
+                    state.is_step_scene_lut,
+                    narrow_hurdle=narrow_hurdle,
                 )
 
         self.native = _NativeAmpEnv()
@@ -597,11 +712,17 @@ class CatAmpEnv:
         self._prev_joint_vel = torch.zeros(
             (self.num_envs, 29), dtype=torch.float32, device=self.device
         )
+        self.ctrl.dr_strength = self.randomizer.strength
         self.step_count = torch.zeros(
             self.num_envs, dtype=torch.int64, device=self.device
         )
         self.max_steps = int(round(self.options.episode_length_s / 0.02))
         self._last_amp_obs = torch.zeros((self.num_envs, 83), device=self.device)
+
+    def set_dr_strength(self, strength: float) -> None:
+        """Scale curriculum randomization strength in [0, 1] across env and PD."""
+        self.randomizer.set_strength(strength)
+        self.ctrl.dr_strength = float(strength)
 
     def _compute_amp_obs(self) -> Tensor:
         data = self.robot.data
@@ -708,6 +829,13 @@ class CatAmpEnv:
             root_quat, goal_vec_w / goal_dist.clamp_min(1e-3)
         )
 
+        base_speed = (
+            torch.full(
+                (self.num_envs,), self.options.target_speed_m_s, device=self.device
+            )
+            if expert
+            else self.randomizer.target_speed
+        )
         if self.options.stand_hold_steps > 0:
             denom = max(
                 self.options.arrival_ramp_start_m - self.options.arrival_ramp_end_m,
@@ -716,13 +844,11 @@ class CatAmpEnv:
             ramp = ((goal_dist_1d - self.options.arrival_ramp_end_m) / denom).clamp(
                 0.0, 1.0
             )
-            target_speed_1d = self.options.target_speed_m_s * ramp
+            target_speed_1d = base_speed * ramp
             move_weight_1d = (target_speed_1d / 0.20).clamp(0.0, 1.0)
             arrival_blend_1d = 1.0 - move_weight_1d
         else:
-            target_speed_1d = torch.full(
-                (self.num_envs,), self.options.target_speed_m_s, device=self.device
-            )
+            target_speed_1d = base_speed
             move_weight_1d = torch.ones(self.num_envs, device=self.device)
             arrival_blend_1d = torch.zeros(self.num_envs, device=self.device)
 
@@ -750,17 +876,27 @@ class CatAmpEnv:
             target_speed_1d = target_speed_1d.masked_fill(parked, 0)
             move_weight_1d = move_weight_1d.masked_fill(parked, 0)
 
+        ang_vel_obs = data.root_link_ang_vel_b
+        proj_grav_obs = data.projected_gravity_b
         q_rel = data.joint_pos[:, idx] - self.ctrl.default
         dq = data.joint_vel[:, idx]
+        gf_obs, sdf_grad_obs, sdf_obs = gf_b, sdf_grad_b, sdf_clamped
+        if not expert:
+            gf_obs, sdf_grad_obs, sdf_obs = self.randomizer.corrupt_field(
+                gf_obs, sdf_grad_obs, sdf_obs
+            )
+            ang_vel_obs, proj_grav_obs, q_rel, dq = self.randomizer.corrupt_proprio(
+                ang_vel_obs, proj_grav_obs, q_rel, dq
+            )
         features = [
-            data.root_link_ang_vel_b,
-            data.projected_gravity_b,
+            ang_vel_obs,
+            proj_grav_obs,
             q_rel,
             dq,
             self.ctrl.actions,
-            gf_b.reshape(self.num_envs, -1),
-            sdf_grad_b.reshape(self.num_envs, -1),
-            sdf_clamped,
+            gf_obs.reshape(self.num_envs, -1),
+            sdf_grad_obs.reshape(self.num_envs, -1),
+            sdf_obs,
             goal_vec_b,
             obs_speed.unsqueeze(-1),
             obs_dist.clamp(0.0, range_limit),
@@ -967,6 +1103,18 @@ class CatAmpEnv:
             com = self._com_xy()
             com_velocity = (com - self.parking.previous_com) / self.native.step_dt
             self.parking.previous_com.copy_(com)
+            blend = events.get("amp_hurdle_blend")
+            if blend is not None:
+                ctx = events["amp_context"]
+                open_space = torch.where(
+                    (ctx == 0) | (ctx == 2),
+                    1.0 - blend,
+                    (ctx == 3).to(dtype=q.dtype),
+                ) * (~events["under_roof"]).to(dtype=q.dtype)
+            else:
+                open_space = (
+                    (events["amp_context"] == 0) | (events["amp_context"] == 3)
+                ) & ~events["under_roof"]
             balance = balance_terms(
                 joint=q,
                 reference=self.parking.reference,
@@ -979,10 +1127,7 @@ class CatAmpEnv:
                 contact=feet_contact,
                 distance=aux["goal_dist"],
                 gate=1 - move_weight,
-                open_space=(
-                    (events["amp_context"] == 0) | (events["amp_context"] == 3)
-                )
-                & ~events["under_roof"],
+                open_space=open_space,
                 goal_radius=self.options.goal_radius_m,
             )
             stand_quality = balance.pop("quality")
@@ -994,7 +1139,8 @@ class CatAmpEnv:
                 aux["goal_dist"],
                 events["safe_progress"],
                 braking=self.options.arrival_ramp_start_m,
-                target_step=self.options.target_speed_m_s * self.native.step_dt,
+                target_step=self.randomizer.target_speed.clamp_min(0.10)
+                * self.native.step_dt,
             )
             geo = self.native.amp_geometry
             if guided:
@@ -1023,6 +1169,8 @@ class CatAmpEnv:
                     drive,
                     pace_gate,
                     stalled,
+                    narrow_hurdle=self.options.narrow_hurdle,
+                    allow_bypass=geo.allow_bypass[self.state.scene_ids],
                     **stability,
                 )
             else:
@@ -1124,14 +1272,22 @@ class CatAmpEnv:
                 geo = self.native.amp_geometry
                 present = geo.boxes[self.state.scene_ids, :, 3] > 0
                 completed = (geo.cleared | ~present).all(1)
-                truncated = groups.deadline(completed, self.step_count)
+                truncated = groups.deadline(
+                    completed,
+                    self.step_count,
+                    arrived=self.state.reached_goal_once,
+                )
                 diagnostics["group_id"] = groups.group.clone()
                 diagnostics["practice_complete"] = (
                     truncated & ~fall & ~obstacle_collision
                 )
                 diagnostics["recovery_dynamic"] = groups.dynamic.clone()
             timeout |= truncated
-            ids = torch.where(truncated & ~fall & ~obstacle_collision)[0]
+        clean_trunc = timeout & ~fall & ~obstacle_collision
+        if self.options.stand_hold_steps == 0:
+            clean_trunc = clean_trunc & ~reached_goal
+        ids = torch.where(clean_trunc)[0]
+        if self.options.stand_fraction or ids.numel():
             diagnostics["practice_timeout"] = ids
             diagnostics["practice_final_obs"] = obs[ids]
         if self.options.stand_hold_steps > 0:
@@ -1159,6 +1315,11 @@ class CatAmpEnv:
                 phase_policy_walk=groups.policy_walk.clone(),
             )
             groups.observe(self, events, feet_contact, dones)
+        self.randomizer.step_speed(self.native.step_dt)
+        in_swing = (events["amp_context"] == 2) & (feet_contact.sum(dim=-1) == 1)
+        self.randomizer.apply_push(
+            self.robot, in_swing=in_swing, dt=self.native.step_dt
+        )
         self._prev_joint_vel.copy_(dq)
         if dones.any():
             reset_ids = torch.nonzero(dones, as_tuple=True)[0]

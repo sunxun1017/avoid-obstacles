@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from embodied_learning.algorithms.amp import AmpConfig
+from embodied_learning.algorithms.amp import AmpConfig, AmpDiscriminator
 from embodied_learning.algorithms.amp_cloning import ActionCloning
 from embodied_learning.algorithms.amp_ppo import (
     AmpActorCritic,
@@ -14,8 +14,14 @@ from embodied_learning.algorithms.amp_ppo import (
     _RolloutCounts,
     train_amp_ppo,
 )
+from embodied_learning.data.amp_features import extract_amp_observation
 from embodied_learning.data.amp_motion_bank import AmpMotionBank
-from embodied_learning.data.amp_symmetry import mirror_joints, mirror_obs
+from embodied_learning.data.amp_symmetry import (
+    mirror_amp_obs,
+    mirror_joints,
+    mirror_obs,
+    symmetrize_joint_scale,
+)
 
 
 def test_joint_and_site_reflection_are_involutions_with_gradients() -> None:
@@ -87,6 +93,50 @@ def test_joint_and_site_reflection_are_involutions_with_gradients() -> None:
     torch.testing.assert_close(a.grad, 2 * a / a.numel())
     with pytest.raises(ValueError):
         mirror_obs(torch.zeros(2, 262))
+
+
+def test_amp_frame_reflection_matches_physical_mirror() -> None:
+    torch.manual_seed(7)
+    x = torch.randn(4, 83, dtype=torch.float64)
+    assert torch.equal(mirror_amp_obs(mirror_amp_obs(x)), x)
+    g = x.float().requires_grad_()
+    mirror_amp_obs(g).square().mean().backward()
+    torch.testing.assert_close(g.grad, 2 * g / g.numel())
+    with pytest.raises(ValueError):
+        mirror_amp_obs(torch.zeros(2, 82))
+
+    q = torch.randn(3, 29)
+    dq = torch.randn(3, 29)
+    pos = torch.randn(3, 3)
+    quat = torch.randn(3, 4)
+    quat = quat / quat.norm(dim=-1, keepdim=True)
+    lin = torch.randn(3, 3)
+    ang = torch.randn(3, 3)
+    keys = torch.randn(3, 5, 3)
+
+    orig = extract_amp_observation(
+        joint_pos=q,
+        joint_vel=dq,
+        root_pos_w=pos,
+        root_quat_wxyz=quat,
+        root_lin_vel_w=lin,
+        root_ang_vel_w=ang,
+        key_body_pos_w=keys,
+    )
+    polar = torch.tensor([1.0, -1.0, 1.0])
+    axial = torch.tensor([-1.0, 1.0, -1.0])
+    quat_sign = torch.tensor([1.0, -1.0, 1.0, -1.0])
+    mir_keys = keys[:, [1, 0, 3, 2, 4]] * polar
+    reflected = extract_amp_observation(
+        joint_pos=mirror_joints(q),
+        joint_vel=mirror_joints(dq),
+        root_pos_w=pos * polar,
+        root_quat_wxyz=quat * quat_sign,
+        root_lin_vel_w=lin * polar,
+        root_ang_vel_w=ang * axial,
+        key_body_pos_w=mir_keys,
+    )
+    torch.testing.assert_close(reflected, mirror_amp_obs(orig), atol=1e-5, rtol=1e-5)
 
 
 def test_stage_weights_and_paired_bc_resume() -> None:
@@ -222,6 +272,129 @@ def test_mirror_ppo_synthetic_resume(tmp_path: Path) -> None:
         )
 
 
+class _ContextualCompactEnv(_CompactEnv):
+    def step(self, actions):
+        obs, rew, dones, info = super().step(actions)
+        info["amp_context"] = torch.tensor([0, 0, 2, 1], dtype=torch.long)
+        info["amp_hurdle_blend"] = torch.tensor([0.0, 0.25, 0.75, 0.0])
+        return obs, rew, dones, info
+
+
+def test_mirror_augment_ppo_amp_and_blended_style_resume(tmp_path: Path) -> None:
+    torch.manual_seed(53)
+    disc_cfg = AmpConfig(
+        contextual=True,
+        disc_hidden_dims=(16,),
+        disc_batch_size=8,
+        replay_buffer_size=32,
+        style_softplus_tau=0.05,
+    )
+    disc = AmpDiscriminator(disc_cfg)
+    s_t = torch.randn(4, 83)
+    s_n = s_t + 0.02
+    ctx = torch.tensor([0, 0, 2, 1], dtype=torch.long)
+    blend = torch.tensor([0.0, 0.25, 0.75, 0.0])
+    r_loco = disc.predict_style_reward(s_t, s_n, torch.zeros_like(ctx))
+    r_hurdle = disc.predict_style_reward(s_t, s_n, torch.full_like(ctx, 2))
+    r_roof = disc.predict_style_reward(s_t, s_n, torch.ones_like(ctx))
+    r_blend = disc.predict_style_reward(s_t, s_n, ctx, hurdle_blend=blend)
+    expected = torch.stack(
+        (
+            r_loco[0],
+            0.75 * r_loco[1] + 0.25 * r_hurdle[1],
+            0.25 * r_loco[2] + 0.75 * r_hurdle[2],
+            r_roof[3],
+        )
+    )
+    torch.testing.assert_close(r_blend, expected, atol=1e-6, rtol=1e-6)
+
+    n = 30
+    bank = AmpMotionBank(
+        s_t=torch.randn(n, 83),
+        s_next=torch.randn(n, 83),
+        category_ids=torch.zeros(n, dtype=torch.long),
+        categories=("locomotion",),
+        clips=(),
+        manifest_digest="synthetic-ctx",
+        transition_context=torch.arange(n) % 3,
+    )
+    cfg = AmpPpoConfig(
+        iterations=1,
+        rollout_steps=4,
+        epochs=1,
+        mini_batches=2,
+        hidden_dims=(16,),
+        mirror_weight=0.20,
+        mirror_augment=True,
+        bc_steps=10,
+        amp=disc_cfg,
+    )
+    clone = ActionCloning(
+        torch.randn(80, 175), torch.zeros(80, 29), torch.arange(80) % 5
+    )
+    records: list[dict[str, float]] = []
+    ckpt_path = train_amp_ppo(
+        _ContextualCompactEnv(),
+        bank,
+        cfg,
+        tmp_path,
+        cloning=clone,
+        on_metrics=records.append,
+    )
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    d_mean = ckpt["amp_discriminator"]["normalizer.mean"]
+    d_var = ckpt["amp_discriminator"]["normalizer.var"]
+    torch.testing.assert_close(d_mean, mirror_amp_obs(d_mean), atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(
+        d_var, mirror_amp_obs(d_var).abs(), atol=1e-5, rtol=1e-5
+    )
+    log_std = ckpt["actor_critic"]["log_std"]
+    torch.testing.assert_close(log_std, symmetrize_joint_scale(log_std))
+    with pytest.raises(ValueError, match="entropy_coef"):
+        train_amp_ppo(
+            _ContextualCompactEnv(),
+            bank,
+            replace(cfg, entropy_coef=0.001),
+            tmp_path,
+            cloning=clone,
+            resume=ckpt_path,
+        )
+    with pytest.raises(ValueError, match="mirror augmentation"):
+        train_amp_ppo(
+            _ContextualCompactEnv(),
+            bank,
+            replace(cfg, mirror_augment=False),
+            tmp_path,
+            cloning=clone,
+            resume=ckpt_path,
+        )
+    train_amp_ppo(
+        _ContextualCompactEnv(),
+        bank,
+        cfg,
+        tmp_path,
+        cloning=clone,
+        resume=ckpt_path,
+        on_metrics=records.append,
+    )
+    assert [r["env_steps"] for r in records] == [16, 32]
+    assert records[-1]["ppo/mirror_loss"] == pytest.approx(
+        0.20 * records[-1]["ppo/mirror_mse"]
+    )
+    # Pure symmetry augmentation works even with zero auxiliary MSE weight.
+    pure_records: list[dict[str, float]] = []
+    train_amp_ppo(
+        _ContextualCompactEnv(),
+        bank,
+        replace(cfg, mirror_weight=0.0),
+        tmp_path / "pure_aug",
+        cloning=clone,
+        on_metrics=pure_records.append,
+    )
+    assert pure_records[0]["ppo/mirror_mse"] > 0
+    assert pure_records[0]["ppo/mirror_loss"] == 0.0
+
+
 def test_new_recovery_does_not_change_outgoing_group_metrics() -> None:
     counts = _RolloutCounts(torch.device("cpu"))
     mask = torch.tensor([True, False, False])
@@ -256,3 +429,48 @@ def test_new_recovery_does_not_change_outgoing_group_metrics() -> None:
     assert metrics["groups/recovery/bar_restarts"] == 1
     assert metrics["phase/recovery_resets"] == 1
     assert metrics["phase/entry_resets"] == 0
+
+
+def test_amp_disc_target_loss_gates_adversarial_term_only() -> None:
+    torch.manual_seed(17)
+    cfg = AmpConfig(
+        frame_dim=83,
+        disc_hidden_dims=(32,),
+        disc_target_loss=0.12,
+        grad_penalty_weight=10.0,
+        logit_reg_weight=0.05,
+    )
+    disc = AmpDiscriminator(cfg)
+    # Force expert_logits ~ +1 and policy_logits ~ -1 so amp_loss << 0.078.
+    with torch.no_grad():
+        for p in disc.parameters():
+            p.zero_()
+        disc.trunk[0].weight[0, 0] = 1.0
+        disc.head.weight[0, 0] = 1.0
+    exp = torch.ones((8, 83))
+    pol = -3.0 * torch.ones((8, 83))
+    loss, metrics = disc.compute_loss(
+        policy_s_t=pol, policy_s_next=pol, expert_s_t=exp, expert_s_next=exp
+    )
+    assert metrics["amp/disc_loss"] < 0.05
+    assert metrics["amp/adv_gate"] == 0.0
+    assert loss.item() > 0.0  # grad_pen and logit_reg stay active.
+
+    # When discriminator is uncertain (amp_loss >= target), adv_gate is 1.0.
+    same = torch.zeros((8, 83))
+    _, high_metrics = disc.compute_loss(
+        policy_s_t=same, policy_s_next=same, expert_s_t=same, expert_s_next=same
+    )
+    assert high_metrics["amp/disc_loss"] >= 0.12
+    assert high_metrics["amp/adv_gate"] == 1.0
+    with pytest.raises(ValueError, match="disc_target_loss"):
+        AmpConfig(disc_target_loss=-0.1)
+
+
+def test_symmetrize_joint_scale_averages_left_right_without_sign_flip() -> None:
+    v = torch.arange(1.0, 30.0)
+    sym = symmetrize_joint_scale(v)
+    torch.testing.assert_close(sym[:6], sym[6:12])
+    torch.testing.assert_close(sym[15:22], sym[22:29])
+    torch.testing.assert_close(sym[12:15], v[12:15])
+    assert (sym > 0).all()

@@ -9,17 +9,33 @@ from embodied_learning.simulators.mjlab.amp_geometry import sole_tangent_speed
 from tools.experiments.train_amp_traversal import _stage_settings
 
 
-def _settings(staged=None, refined=None, weight=None, *, resume=False, grouped=True):
+def _settings(
+    staged=None,
+    refined=None,
+    weight=None,
+    *,
+    narrow=None,
+    augment=None,
+    resume=False,
+    grouped=True,
+):
     args = argparse.Namespace(
         stage_sampling=staged,
         refined_rewards=refined,
+        narrow_hurdle=narrow,
+        mirror_augment=augment,
         mirror_weight=weight,
         resume=resume,
     )
     meta = (
         dict(
-            env_options=dict(stage_sampling=True, refined_rewards=True),
-            saved_mirror_weight=0.05,
+            env_options=dict(
+                stage_sampling=True,
+                refined_rewards=False,
+                narrow_hurdle=True,
+            ),
+            saved_mirror_weight=0.20,
+            saved_mirror_augment=True,
         )
         if resume
         else {}
@@ -28,9 +44,24 @@ def _settings(staged=None, refined=None, weight=None, *, resume=False, grouped=T
 
 
 def test_stage_options_are_opt_in_and_recovered() -> None:
-    assert _settings() == (False, False, 0.0)
-    assert _settings(True) == (True, False, 0.05)
-    assert _settings(True, True) == _settings(resume=True) == (True, True, 0.05)
+    assert _settings() == (False, False, False, False, 0.0)
+    assert _settings(True) == (True, False, False, False, 0.05)
+    assert _settings(True, True) == (True, True, False, False, 0.05)
+    assert _settings(True, narrow=True, augment=True) == (
+        True,
+        False,
+        True,
+        True,
+        0.20,
+    )
+    assert _settings(True, augment=True, weight=0.0) == (
+        True,
+        False,
+        False,
+        True,
+        0.0,
+    )
+    assert _settings(resume=True) == (True, False, True, True, 0.20)
 
 
 @pytest.mark.parametrize(
@@ -38,10 +69,16 @@ def test_stage_options_are_opt_in_and_recovered() -> None:
     [
         dict(staged=True, grouped=False),
         dict(refined=True),
+        dict(narrow=True),
+        dict(augment=True),
         dict(weight=0.05),
         dict(staged=True, weight=float("nan")),
+        dict(staged=True, weight=-0.1),
         dict(staged=True, weight=0.0),
-        dict(resume=True, refined=False),
+        dict(staged=True, refined=True, narrow=True),
+        dict(resume=True, refined=True),
+        dict(resume=True, narrow=False),
+        dict(resume=True, augment=False),
         dict(resume=True, staged=False),
         dict(resume=True, weight=0.1),
     ],

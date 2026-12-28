@@ -83,6 +83,8 @@ class WholeBodyJointController:
         self.kp_scale = torch.ones(num_envs, 1, device=dev)
         self.kd_scale = torch.ones_like(self.kp_scale)
         self.rfi_scale = torch.zeros(num_envs, 29, device=dev)
+        self.delayed = torch.zeros(num_envs, dtype=torch.bool, device=dev)
+        self.dr_strength = 1.0
         self.actions = torch.zeros(num_envs, 29, device=dev)
         self.last_actions = torch.zeros_like(self.actions)
         self.last_last_actions = torch.zeros_like(self.actions)
@@ -93,7 +95,10 @@ class WholeBodyJointController:
         self.last_last_actions.copy_(self.last_actions)
         self.last_actions.copy_(self.actions)
         self.actions.copy_(actions)
-        self.targets = (self.default + self.action_scale * actions).clamp(
+        executed = torch.where(
+            self.delayed[:, None], self.last_actions, self.actions
+        )
+        self.targets = (self.default + self.action_scale * executed).clamp(
             self.lower, self.upper
         )
 
@@ -121,6 +126,8 @@ class WholeBodyAmpActionCfg(ActionTermCfg):
     random_pd: bool = True
     random_rfi: bool = True
     rfi_amplitude_multiplier: float = 1.0
+    pd_scale_delta: float = 0.25
+    action_delay_prob: float = 0.0
     v6: bool = False
 
     def __post_init__(self) -> None:
@@ -131,6 +138,14 @@ class WholeBodyAmpActionCfg(ActionTermCfg):
             or not 0 <= val <= 1
         ):
             raise ValueError("rfi_amplitude_multiplier must be in [0, 1].")
+        if not math.isfinite(self.pd_scale_delta) or not (
+            0.0 <= self.pd_scale_delta < 0.8
+        ):
+            raise ValueError("pd_scale_delta must be in [0, 0.8).")
+        if not math.isfinite(self.action_delay_prob) or not (
+            0.0 <= self.action_delay_prob <= 1.0
+        ):
+            raise ValueError("action_delay_prob must be in [0, 1].")
 
     def build(self, env) -> WholeBodyAmpAction:
         return WholeBodyAmpAction(self, env)
@@ -178,4 +193,28 @@ class WholeBodyAmpAction(ActionTerm):
     def reset(self, env_ids=None) -> None:
         if env_ids is None:
             env_ids = torch.arange(self.num_envs, device=self.device)
-        self.controller.reset(env_ids)
+        c = self.controller
+        c.reset(env_ids)
+        n = len(env_ids)
+        s = c.dr_strength
+        delta = self.cfg.pd_scale_delta * s
+        c.kp_scale[env_ids] = (
+            1.0 + (2.0 * torch.rand(n, 1, device=self.device) - 1.0) * delta
+            if self.cfg.random_pd and delta > 0.0
+            else 1.0
+        )
+        c.kd_scale[env_ids] = (
+            1.0 + (2.0 * torch.rand(n, 1, device=self.device) - 1.0) * delta
+            if self.cfg.random_pd and delta > 0.0
+            else 1.0
+        )
+        rfi_mult = self.cfg.rfi_amplitude_multiplier * s
+        c.rfi_scale[env_ids] = (
+            0.1 * (0.5 + torch.rand(n, 29, device=self.device)) * c.limits * rfi_mult
+            if self.cfg.random_rfi and rfi_mult > 0.0
+            else 0.0
+        )
+        delay_p = self.cfg.action_delay_prob * s
+        c.delayed[env_ids] = (
+            torch.rand(n, device=self.device) < delay_p if delay_p > 0.0 else False
+        )

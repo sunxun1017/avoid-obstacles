@@ -198,7 +198,15 @@ def traversal_reward(
 ) -> Tensor:
     """Reward safe passage and penalize crouching in open space."""
     context = events["amp_context"]
-    open_space = (context == 0) | (context == 3)
+    blend = events.get("amp_hurdle_blend")
+    if blend is not None:
+        open_space = torch.where(
+            (context == 0) | (context == 2),
+            1.0 - blend,
+            (context == 3).to(dtype=pelvis_z.dtype),
+        )
+    else:
+        open_space = (context == 0) | (context == 3)
     crouch = ((0.70 - pelvis_z) / 0.10).clamp(0.0, 1.0)
     bend = ((waist_pitch - 0.25) / 0.20).clamp(0.0, 1.0)
     posture_cost = 0.20 * torch.maximum(crouch, bend) * open_space

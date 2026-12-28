@@ -94,7 +94,16 @@ class TrainingGroups:
         for i, s in enumerate(manifest.scenes):
             if not s.id.startswith("train_"):
                 raise ValueError("Non-training scene in grouped rollout.")
-            kinds = {box.center[2] - box.half_size[2] > 0.60 for box in s.boxes}
+            # Ignore full-height corridor side walls when classifying obstacle type.
+            active_boxes = [
+                box
+                for box in s.boxes
+                if not (
+                    box.center[2] - box.half_size[2] <= 0.10
+                    and box.center[2] + box.half_size[2] >= 1.50
+                )
+            ]
+            kinds = {box.center[2] - box.half_size[2] > 0.60 for box in active_boxes}
             if len(kinds) == 2:
                 mixed.append(i)
             elif True in kinds:
@@ -104,7 +113,7 @@ class TrainingGroups:
         if (
             not bars
             or not roofs
-            or len(mixed) != len(_TRAIN)
+            or len(mixed) < len(_TRAIN)
             or min(mixed) < expert_count
         ):
             raise ValueError("Incomplete grouped layouts.")
@@ -185,8 +194,15 @@ class TrainingGroups:
         self.landing_steps[ids] = 0
         return pool[offset[idx] + j]
 
-    def deadline(self, cleared: Tensor, steps: Tensor) -> Tensor:
+    def deadline(
+        self,
+        cleared: Tensor,
+        steps: Tensor,
+        *,
+        arrived: Tensor | None = None,
+    ) -> Tensor:
         """Keep two full seconds after clearance, even on late reference starts."""
+        del arrived
         self.landing_steps.add_((cleared & self.single).long())
         return (
             (self.landing_steps > 100)
