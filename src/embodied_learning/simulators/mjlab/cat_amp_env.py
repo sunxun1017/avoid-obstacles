@@ -30,6 +30,7 @@ from embodied_learning.data.amp_features import (
 from embodied_learning.data.amp_groups import TrainingGroups
 from embodied_learning.data.amp_guidance import GuidedBank
 from embodied_learning.data.amp_motion_bank import AmpMotionBank
+from embodied_learning.data.amp_stages import PhaseTrainingGroups
 from embodied_learning.data.field_scenes import SceneManifest
 from embodied_learning.perception.voxel_heightmap import (
     VoxelHeightmapBank,
@@ -107,6 +108,8 @@ class CatAmpEnvOptions:
     batched_fields: bool = False
     hurdle_fall_pelvis_z_m: float | None = None
     project_foot_guidance: bool = True
+    stage_sampling: bool = False
+    refined_rewards: bool = False
 
     @property
     def obs_dim(self) -> int:
@@ -132,7 +135,7 @@ class _AmpFieldState:
         self.manifest = manifest
         self.bank = bank
         self.allowed = allowed
-        self.groups: TrainingGroups | None = None
+        self.groups: TrainingGroups | PhaseTrainingGroups | None = None
         self.balanced_starts = balanced_starts
         self.motion_bank = motion_bank
         self.rsi_prob = rsi_prob
@@ -299,13 +302,18 @@ class CatAmpEnv:
         self.options = options or CatAmpEnvOptions()
         self.guided_bank = guided_bank
         expert_manifest = manifest
+        if self.options.stage_sampling and not self.options.grouped:
+            raise ValueError("Stage sampling requires grouped training.")
+        if self.options.refined_rewards and not self.options.stage_sampling:
+            raise ValueError("Refined rewards require stage sampling.")
         if self.options.grouped:
             if (
                 guided_bank is None
                 or not self.options.compact_obs
                 or not self.options.v6
                 or allowed_scenes is not None
-                or self.options.stand_fraction != 0.125
+                or self.options.stand_fraction
+                != (0.15 if self.options.stage_sampling else 0.125)
             ):
                 raise ValueError(
                     "Expected compact guided training with grouped resets."
@@ -487,9 +495,14 @@ class CatAmpEnv:
         if self.options.grouped:
             assert guided_bank is not None
             guided_bank.build_recovery_pools()
-            state.groups = TrainingGroups(
-                manifest, len(expert_manifest.scenes), self.num_envs, self.device
-            )
+            if self.options.stage_sampling:
+                state.groups = PhaseTrainingGroups(
+                    manifest, guided_bank, self.num_envs, self.device
+                )
+            else:
+                state.groups = TrainingGroups(
+                    manifest, len(expert_manifest.scenes), self.num_envs, self.device
+                )
             self.stand_slots = state.groups.standing
             assert self.parking is not None
             self.parking.full.copy_(self.stand_slots)
@@ -785,6 +798,9 @@ class CatAmpEnv:
         self.reset_phase[ids] = 0
         groups = self.state.groups
         if groups is not None:
+            if isinstance(groups, PhaseTrainingGroups):
+                assert self.parking is not None
+                self.parking.full[ids] = groups.standing[ids]
             slots, idx, offsets = groups.samples(
                 bank,
                 self.state.scene_ids,
@@ -813,7 +829,10 @@ class CatAmpEnv:
                 idx = torch.cat((idx, late))
                 offsets = torch.cat((delta.new_zeros(len(ordinary), 4), delta))
                 self.reset_phase[special] = stage + 5
-        bank.write(self, slots, idx, offsets=offsets)
+        if isinstance(groups, PhaseTrainingGroups):
+            groups.write(bank, self, slots, idx, offsets)
+        else:
+            bank.write(self, slots, idx, offsets=offsets)
         progress = self.state.progress
         assert isinstance(progress, GuidedProgress)
         progress.reset(slots, self.state.prev_goal_dist[slots])
@@ -928,7 +947,6 @@ class CatAmpEnv:
         if progress is not None:
             terms["action_rate"] *= 0.5
         stand_quality = compute_standing_quality(rew_inputs)
-        self._prev_joint_vel.copy_(dq)
         fall_height = (
             self.options.fall_pelvis_z_m
             if self.fall_heights is None
@@ -980,6 +998,18 @@ class CatAmpEnv:
             )
             geo = self.native.amp_geometry
             if guided:
+                stability = {}
+                if self.options.refined_rewards:
+                    feet = self.foot_body_ids
+                    stability = dict(
+                        torso_quat=data.body_link_quat_w[:, self.torso_id],
+                        root_ang_vel_b=data.root_link_ang_vel_b,
+                        foot_speed=geo.tangent_speed(
+                            self.native,
+                            data.body_link_pos_w[:, feet],
+                            data.body_link_vel_w[:, feet],
+                        ),
+                    )
                 extra, pace_gate, signals = progress.guided(
                     geo.boxes[self.state.scene_ids],
                     aux,
@@ -993,6 +1023,7 @@ class CatAmpEnv:
                     drive,
                     pace_gate,
                     stalled,
+                    **stability,
                 )
             else:
                 stages, signals = progress.passage(
@@ -1050,7 +1081,7 @@ class CatAmpEnv:
             settled_now = strict_settled_now & diagnostics.pop("balanced")
             diagnostics["balanced_now"] = settled_now
             diagnostics["parked"] = self.parking.active.clone()
-            diagnostics["stand_training"] = self.stand_slots
+            diagnostics["stand_training"] = self.stand_slots.clone()
             diagnostics["stand_training_fall"] = self.stand_slots & fall
             diagnostics["stand_training_balanced"] = self.stand_slots & settled_now
         settled_milestone = _advance_stand(
@@ -1094,11 +1125,11 @@ class CatAmpEnv:
                 present = geo.boxes[self.state.scene_ids, :, 3] > 0
                 completed = (geo.cleared | ~present).all(1)
                 truncated = groups.deadline(completed, self.step_count)
-                diagnostics["group_id"] = groups.group
+                diagnostics["group_id"] = groups.group.clone()
                 diagnostics["practice_complete"] = (
                     truncated & ~fall & ~obstacle_collision
                 )
-                diagnostics["recovery_dynamic"] = groups.dynamic
+                diagnostics["recovery_dynamic"] = groups.dynamic.clone()
             timeout |= truncated
             ids = torch.where(truncated & ~fall & ~obstacle_collision)[0]
             diagnostics["practice_timeout"] = ids
@@ -1119,6 +1150,16 @@ class CatAmpEnv:
             & ((move_weight > 0.5) | (stand_gate > 0.5))
         )
 
+        groups = self.state.groups
+        if isinstance(groups, PhaseTrainingGroups):
+            # Attribute terminal events before reset changes the slot's source.
+            diagnostics.update(
+                phase_source=groups.source.clone(),
+                phase_mirrored=groups.mirrored.clone(),
+                phase_policy_walk=groups.policy_walk.clone(),
+            )
+            groups.observe(self, events, feet_contact, dones)
+        self._prev_joint_vel.copy_(dq)
         if dones.any():
             reset_ids = torch.nonzero(dones, as_tuple=True)[0]
             # Native reset refreshes kinematics and sensors after all writes.
@@ -1155,6 +1196,12 @@ class CatAmpEnv:
             "head_z": aux["head_z"],
             "feet_z": aux["feet_z"],
         }
+        if isinstance(groups, PhaseTrainingGroups):
+            infos.update(
+                reset_source=groups.source.clone(),
+                reset_mirrored=groups.mirrored.clone(),
+                reset_policy_walk=groups.policy_walk.clone(),
+            )
         if guided:
             stop = (
                 11

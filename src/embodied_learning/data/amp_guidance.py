@@ -106,6 +106,12 @@ class GuidedBank:
         self.offset = self.length.cumsum(0) - self.length
         self.pool = torch.as_tensor(np.concatenate(pools), device=device)
 
+    def bc_stage(self) -> Tensor:
+        """Classify control rows by traversal, terminal braking or ordinary gait."""
+        gap = self.goals[self.scene, self.goal, 0] - self.frames[:, 0]
+        skill = (self.phase >= 1) & (self.phase <= 3)
+        return torch.where(skill, 1, (gap <= 0.45).long() * 2)
+
     def build_stand_pools(self) -> None:
         """Separate approach, braking and quiet support within each train scene."""
         gap = self.goals[self.scene, self.goal, 0] - self.frames[:, 0]
@@ -228,6 +234,23 @@ class GuidedBank:
             0.0,
         )
 
+    def reset_rows(
+        self, idx: Tensor, offsets: Tensor | None
+    ) -> tuple[Tensor, list[Tensor], Tensor]:
+        """Gather independent copies of pre-action states and control history."""
+        frame = self.frames[idx]
+        if offsets is not None:
+            if offsets.shape == (len(idx), 7):
+                _pitch_recovery(frame, offsets[:, 6])
+                frame[:, 10:12] += offsets[:, 4:6]
+            elif offsets.shape != (len(idx), 4):
+                raise ValueError("Expected four arrival or seven recovery offsets.")
+            frame[:, :2] += offsets[:, :2]
+            frame[:, 7:9] += offsets[:, 2:4]
+        histories = [self.history(idx, lag) for lag in (1, 2, 3)]
+        prev_dq = self.frames[(idx - 1).clamp_min(0), 42:71]
+        return frame, histories, prev_dq
+
     def write(
         self,
         env: CatAmpEnv,
@@ -237,17 +260,24 @@ class GuidedBank:
         offsets: Tensor | None = None,
     ) -> None:
         """Restore the frame after the native action manager has reset its slots."""
+        frame, histories, prev_dq = self.reset_rows(idx, offsets)
+        self.restore(
+            env, ids, self.scene[idx], self.goal[idx], frame, histories, prev_dq
+        )
+
+    def restore(
+        self,
+        env: CatAmpEnv,
+        ids: Tensor,
+        scene: Tensor,
+        goal: Tensor,
+        frame: Tensor,
+        histories: list[Tensor],
+        prev_dq: Tensor,
+    ) -> None:
+        """Restore local root, joints and causal action history."""
         c = env.ctrl
         state = env.state
-        frame = self.frames[idx]
-        if offsets is not None:
-            if offsets.shape == (len(ids), 7):
-                _pitch_recovery(frame, offsets[:, 6])
-                frame[:, 10:12] += offsets[:, 4:6]
-            elif offsets.shape != (len(ids), 4):
-                raise ValueError("Expected four arrival or seven recovery offsets.")
-            frame[:, :2] += offsets[:, :2]
-            frame[:, 7:9] += offsets[:, 2:4]
         roots = frame[:, :13].clone()
         local_xy = roots[:, :2].clone()
         roots[:, :3] += env.native.scene.env_origins[ids]
@@ -255,17 +285,15 @@ class GuidedBank:
         env.robot.write_joint_state_to_sim(
             frame[:, 13:42], frame[:, 42:71], joint_ids=c.indices, env_ids=ids
         )
-        state.scene_ids[ids] = self.scene[idx]
-        state.goal_ids[ids] = self.goal[idx]
-        state.goals[ids] = self.goals[self.scene[idx], self.goal[idx]]
+        state.scene_ids[ids] = scene
+        state.goal_ids[ids] = goal
+        state.goals[ids] = self.goals[scene, goal]
         state.prev_goal_dist[ids] = (state.goals[ids, :2] - local_xy).norm(dim=-1)
-        c.actions[ids] = self.history(idx, 1)
-        c.last_actions[ids] = self.history(idx, 2)
-        c.last_last_actions[ids] = self.history(idx, 3)
+        c.actions[ids], c.last_actions[ids], c.last_last_actions[ids] = histories
         c.targets[ids] = (c.default + c.action_scale * c.actions[ids]).clamp(
             c.lower, c.upper
         )
-        env._prev_joint_vel[ids] = self.frames[(idx - 1).clamp_min(0), 42:71]
+        env._prev_joint_vel[ids] = prev_dq
         env.native.sim.forward()
 
     @torch.no_grad()

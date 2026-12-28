@@ -113,6 +113,26 @@ def _box_clearance(
     return sdf, torch.where(sdf.isfinite()[..., None], normal, 0.0)
 
 
+def sole_tangent_speed(
+    centers: Tensor, offsets: Tensor, radius: Tensor, pos: Tensor, vel: Tensor
+) -> Tensor:
+    """Evaluate horizontal speed at the lowest point of each seven-capsule sole.
+
+    All positions share one origin. Velocities are linear then angular in world axes.
+    """
+    lower = centers - offsets * offsets[..., 2:3].sign()
+    low_z = lower[..., 2] - radius
+    idx = low_z.view(-1, 2, 7).argmin(-1, keepdim=True)
+    point = (
+        lower.view(-1, 2, 7, 3)
+        .gather(2, idx[..., None].expand(-1, -1, -1, 3))
+        .squeeze(2)
+    )
+    point[..., 2] = low_z.view(-1, 2, 7).gather(-1, idx).squeeze(-1)
+    tangent = vel[..., :3] + torch.linalg.cross(vel[..., 3:], point - pos)
+    return tangent[..., :2].norm(dim=-1)
+
+
 class AmpGeometry:
     """Track passage of the head sphere or both complete feet along +x."""
 
@@ -169,6 +189,14 @@ class AmpGeometry:
         centers = data.geom_xpos[:, self.feet] - native.scene.env_origins[:, None]
         offset = data.geom_xmat[:, self.feet, :, 2] * self.half[None, :, None]
         return centers, offset
+
+    def tangent_speed(self, native, foot_pos: Tensor, foot_vel: Tensor) -> Tensor:
+        """Use the lowest sole material point, not the ankle's forward speed."""
+        centers, offsets = self._foot_ends(native)
+        origins = native.scene.env_origins[:, None]
+        return sole_tangent_speed(
+            centers, offsets, self.foot_r, foot_pos - origins, foot_vel
+        )
 
     def lowest_sole(self, native) -> Tensor:
         """Return the exact lowest point of the fourteen foot capsules."""

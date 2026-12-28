@@ -499,8 +499,45 @@ def _check_resume(
     ):
         raise ValueError("Resume requires the original specialist, scenes and bank.")
     if "amp" in ckpt.get("config", {}):
-        return {**meta, "saved_amp": ckpt["config"]["amp"]}
+        return {
+            **meta,
+            "saved_amp": ckpt["config"]["amp"],
+            "saved_mirror_weight": ckpt["config"].get("mirror_weight", 0.0),
+        }
     return meta
+
+
+def _stage_settings(
+    args: argparse.Namespace,
+    meta: dict,
+    grouped: bool,
+    parser: argparse.ArgumentParser,
+) -> tuple[bool, bool, float]:
+    """Keep resume sampling, reward and symmetry choices tied to the checkpoint."""
+    opts = meta.get("env_options", {})
+
+    def flag(key: str) -> bool:
+        prior = opts.get(key, False)
+        value = getattr(args, key)
+        if value is None:
+            return prior
+        if args.resume and value != prior:
+            parser.error(f"Cannot change {key} on resume.")
+        return value
+
+    staged = flag("stage_sampling")
+    refined = flag("refined_rewards")
+    prior = meta.get("saved_mirror_weight", 0.0)
+    weight = args.mirror_weight
+    if weight is None:
+        weight = prior if args.resume else (0.05 if staged else 0.0)
+    if args.resume and weight != prior:
+        parser.error("Cannot change mirror weight on resume.")
+    if staged and (not grouped or not 0 < weight < float("inf")):
+        parser.error("Stage training requires --grouped and positive mirror weight.")
+    if not staged and (refined or weight != 0):
+        parser.error("Refined rewards and symmetry require --stage-sampling.")
+    return staged, refined, weight
 
 
 def main() -> None:
@@ -539,6 +576,23 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Route one joint policy across four fixed training groups.",
+    )
+    parser.add_argument(
+        "--stage-sampling",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Redraw entry, walking, skill or recovery starts on every reset.",
+    )
+    parser.add_argument(
+        "--mirror-weight",
+        type=float,
+        help="PPO mean-action symmetry loss coefficient (stage training only).",
+    )
+    parser.add_argument(
+        "--refined-rewards",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use the transfer, torso and foot costs in stage training.",
     )
     parser.add_argument(
         "--amp-style-weight",
@@ -588,6 +642,9 @@ def main() -> None:
             or args.bc_steps is not None
             or args.stand_fraction is not None
             or args.grouped
+            or args.stage_sampling is not None
+            or args.refined_rewards is not None
+            or args.mirror_weight is not None
         ):
             parser.error("Guidance is training-only.")
         if args.progress_control is not None:
@@ -715,6 +772,9 @@ def main() -> None:
     )
     if args.resume and grouped != old_opts.get("grouped", False):
         parser.error("Cannot change environment groups on resume.")
+    stage_sampling, refined, mirror_weight = _stage_settings(
+        args, resume_meta, grouped, parser
+    )
     if grouped:
         if not (
             guided
@@ -728,9 +788,9 @@ def main() -> None:
             parser.error(
                 "Groups require joint compact guided v6 with batches of 32."
             )
-        if args.stand_fraction not in (None, 0.125):
-            parser.error("The recovery group occupies one eighth of the batch.")
-        stand_fraction = 0.125
+        stand_fraction = 0.15 if stage_sampling else 0.125
+        if args.stand_fraction not in (None, stand_fraction):
+            parser.error("Unexpected recovery fraction for this training mode.")
     if not 0 <= stand_fraction < 1 or (
         stand_fraction
         and (
@@ -837,6 +897,8 @@ def main() -> None:
         else 1.0,
         stand_fraction=stand_fraction,
         grouped=grouped,
+        stage_sampling=stage_sampling,
+        refined_rewards=refined,
         rsi_prob=0.5,
         rsi_category_weights=(("locomotion", 1.0),),
     )
@@ -863,6 +925,7 @@ def main() -> None:
         task_w = saved_amp.get("task_reward_weight", 1.0 - style_weight)
     cfg = AmpPpoConfig(
         iterations=iters,
+        mirror_weight=mirror_weight,
         bc_steps=bc_steps,
         init_noise_std=0.2 if guided else 0.8,
         min_learning_rate=1e-5 if guided else 5e-5,
@@ -904,7 +967,11 @@ def main() -> None:
             print("Building train-only BC observations", labels.digest, flush=True)
             env.reset()
             cloning = ActionCloning(
-                labels.observations(env), labels.frames[:, 71:], labels.phase
+                labels.observations(env),
+                labels.frames[:, 71:],
+                labels.phase,
+                stage=labels.bc_stage() if stage_sampling else None,
+                skill_kind=labels.recovery_source if stage_sampling else None,
             )
         source = {}
         if stand_fraction and args.resume:

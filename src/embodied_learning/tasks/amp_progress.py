@@ -12,6 +12,7 @@ class ProgressReward:
     def __init__(self, n: int, boxes: int, device: torch.device) -> None:
         self.best = torch.zeros(n, device=device)
         self.pace = torch.zeros_like(self.best)
+        self.progress_ratio = torch.zeros_like(self.best)
         self.slow = torch.zeros(n, dtype=torch.long, device=device)
         self.swing = torch.zeros((n, boxes, 2), dtype=torch.bool, device=device)
         self.lead = torch.zeros((n, boxes), dtype=torch.bool, device=device)
@@ -22,6 +23,7 @@ class ProgressReward:
         self.best[ids] = distance
         self.pace[ids] = 0
         self.slow[ids] = 0
+        self.progress_ratio[ids] = 0
         self.swing[ids] = False
         self.lead[ids] = False
         self.recovered[ids] = False
@@ -38,13 +40,15 @@ class ProgressReward:
         gain = (self.best - distance).clamp_min(0)
         torch.minimum(self.best, distance, out=self.best)
         # Around 0.4 s at 50 Hz. Permit normal within-stride velocity peaks.
-        self.pace.lerp_((gain / target_step).clamp_max(3.0), 0.05)
+        ratio = gain / target_step
+        self.pace.lerp_(ratio.clamp_max(3.0), 0.05)
         moving = (distance > braking) & safe
         slow = moving & (self.pace < 0.20)
         self.slow = torch.where(slow, self.slow + 1, 0)
         stalled = self.slow >= 35
         # Credit progress as it happens, without paying for the same metres twice.
-        reward = 0.55 * (gain / target_step).clamp_max(1.5) * moving
+        self.progress_ratio = ratio * moving
+        reward = 0.55 * ratio.clamp_max(1.5) * moving
         reward -= 0.12 * stalled
         gate = ((self.pace - 0.1) / 0.9).clamp(0.0, 1.0) * safe
         return reward, gate, stalled

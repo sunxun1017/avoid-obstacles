@@ -23,6 +23,7 @@ from embodied_learning.algorithms.amp import (
 from embodied_learning.algorithms.amp_cloning import ActionCloning
 from embodied_learning.data.amp_groups import GROUP_NAMES
 from embodied_learning.data.amp_motion_bank import AMP_CONTEXT_NAMES, AmpMotionBank
+from embodied_learning.data.amp_symmetry import mirror_joints, mirror_obs
 from embodied_learning.tasks.amp_balance import parking_schedule
 
 
@@ -66,8 +67,11 @@ class AmpPpoConfig:
     amp: AmpConfig = field(default_factory=AmpConfig)
     low_noise_cohort: bool = False
     bc_steps: int = 0
+    mirror_weight: float = 0.0
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.mirror_weight) or self.mirror_weight < 0:
+            raise ValueError("Mirror weight must be finite and nonnegative.")
         if self.iterations < 1 or self.rollout_steps < 2:
             raise ValueError("iterations >= 1 and rollout_steps >= 2 required.")
         if self.epochs < 1 or self.mini_batches < 1:
@@ -103,6 +107,9 @@ class _RolloutCounts:
     def __init__(self, device: torch.device) -> None:
         self.events = torch.zeros(len(self._events), dtype=torch.long, device=device)
         self.group_counts: Tensor | None = None
+        self.phase_counts: Tensor | None = None
+        self.signal_sums: dict[str, Tensor] = {}
+        self.signal_sizes: dict[str, int] = {}
         self.frames = torch.zeros(
             len(AMP_CONTEXT_NAMES), dtype=torch.long, device=device
         )
@@ -124,8 +131,46 @@ class _RolloutCounts:
         "roof_restarts",
     )
 
-    def update(self, infos: dict[str, Tensor]) -> None:
+    _sources = ("entry", "walk", "skill", "recovery")
+    _phase_flags = ("mirrored", "policy_walk")
+    _signals = (
+        "hurdle_posture_cost",
+        "foot_slip_cost",
+        "foot_drag_cost",
+        "preparation_gate",
+    )
+
+    def _phase_update(self, infos: dict[str, Tensor], dones: Tensor) -> None:
+        """Count the outgoing frame and the next episode separately."""
+        if self.phase_counts is None:
+            self.phase_counts = torch.zeros(
+                (2, len(self._sources) + len(self._phase_flags)),
+                device=dones.device,
+                dtype=torch.long,
+            )
+        for i, prefix in enumerate(("phase", "reset")):
+            source = infos[f"{prefix}_source"].long()
+            mask = dones.bool() if i else torch.ones_like(dones, dtype=torch.bool)
+            totals = self.phase_counts[i]
+            totals[: len(self._sources)].scatter_add_(0, source, mask.long())
+            for j, flag in enumerate(self._phase_flags, start=len(self._sources)):
+                totals[j] += (infos[f"{prefix}_{flag}"] & mask).sum()
+
+    def update(self, infos: dict[str, Tensor], dones: Tensor | None = None) -> None:
         """Accumulate on the simulation device until the rollout ends."""
+        if "phase_source" in infos:
+            if dones is None:
+                raise ValueError("Phase counters require episode done masks.")
+            self._phase_update(infos, dones)
+        for signal in self._signals:
+            if signal in infos:
+                x = infos[signal]
+                self.signal_sums[signal] = self.signal_sums.get(signal, 0.0) + x.sum(
+                    dtype=torch.float32
+                )
+                self.signal_sizes[signal] = (
+                    self.signal_sizes.get(signal, 0) + x.numel()
+                )
         for index, key in enumerate(self._events):
             if key in infos:
                 self.events[index] += infos[key].sum()
@@ -157,11 +202,31 @@ class _RolloutCounts:
                 ),
                 dim=1,
             )
-            self.group_counts.index_add_(0, infos["group_id"], values.long())
+            if "phase_source" in infos:
+                # A completed episode can reset into a different group. Phases
+                # 8-10 are dynamic recovery starts, never outgoing events.
+                self.group_counts[:, :-3].index_add_(
+                    0, infos["group_id"], values[:, :-3].long()
+                )
+                assert dones is not None
+                recovery = dones.bool() & (infos["reset_source"] == 3)
+                starts = (values[:, -3:] & recovery[:, None]).sum(0)
+                self.group_counts[GROUP_NAMES.index("recovery"), -3:] += starts
+            else:
+                self.group_counts.index_add_(0, infos["group_id"], values.long())
 
     def metrics(self) -> dict[str, float]:
         """Report exposure separately from balanced discriminator samples."""
         grouped = {}
+        if self.phase_counts is not None:
+            keys = self._sources + self._phase_flags
+            for tag, counts in zip(
+                ("frames", "resets"), self.phase_counts.tolist(), strict=True
+            ):
+                for key, count in zip(keys, counts, strict=True):
+                    grouped[f"phase/{key}_{tag}"] = float(count)
+        for key, total in self.signal_sums.items():
+            grouped[f"reward/{key}_mean"] = float(total) / self.signal_sizes[key]
         if self.group_counts is not None:
             for name, row in zip(
                 GROUP_NAMES, self.group_counts.tolist(), strict=True
@@ -364,6 +429,9 @@ def train_amp_ppo(
         or (cloning and init_from)
     ):
         raise ValueError("BC requires guided labels and fresh or resumed training.")
+    mirror = config.mirror_weight > 0
+    if mirror and (env.obs_dim, env.action_dim) != (175, 29):
+        raise ValueError("Mirror loss requires compact G1 observations and actions.")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(config.seed)
@@ -395,6 +463,8 @@ def train_amp_ppo(
         ckpt = _load_training_checkpoint(resume, device, config.amp)
         if ckpt["config"].get("low_noise_cohort", False) != config.low_noise_cohort:
             raise ValueError("Cannot change the PPO exploration schedule on resume.")
+        if ckpt["config"].get("mirror_weight", 0.0) != config.mirror_weight:
+            raise ValueError("Cannot change mirror weight on resume.")
         if ckpt["config"].get("bc_steps", 0) != config.bc_steps:
             raise ValueError("Cannot change BC settings on resume.")
         ac.load_state_dict(ckpt["actor_critic"], strict=True)
@@ -437,7 +507,9 @@ def train_amp_ppo(
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
 
     if cloning is not None:
-        start_report = cloning.prepare(ac, config.bc_steps if resume is None else 0)
+        start_report = cloning.prepare(
+            ac, config.bc_steps if resume is None else 0, mirror=mirror
+        )
         if resume is None:
             print("BC completed", start_report, flush=True)
             (output_dir / "bc.json").write_text(
@@ -524,7 +596,9 @@ def train_amp_ppo(
         for step_idx in range(t_steps):
             obs_buf[step_idx] = obs
             if cloning is None:
-                ac.obs_normalizer.update(obs)
+                ac.obs_normalizer.update(
+                    torch.cat((obs, mirror_obs(obs))) if mirror else obs
+                )
             action, logp, val, mu, sd = ac.act(obs, scales)
             next_obs, task_rew, dones, infos = env.step(action)
             env_steps += n_envs
@@ -570,7 +644,7 @@ def train_amp_ppo(
 
             task_rew_sum += float(task_rew.mean().item())
             style_rew_sum += float(style_rew.mean().item())
-            counts.update(infos)
+            counts.update(infos, dones)
             obs = next_obs
 
         with torch.no_grad():
@@ -602,6 +676,7 @@ def train_amp_ppo(
         kl_acc = 0.0
         n_mb = 0
         bc_error = torch.zeros((), device=device)
+        mirror_error = torch.zeros((), device=device)
 
         for _ in range(config.epochs):
             perm = torch.randperm(total_batch, device=device)
@@ -638,6 +713,19 @@ def train_amp_ppo(
                     bc_loss = cloning.loss(ac.actor, cloning.indices(512))
                     loss = loss + max(0.1, 1.0 - it / 500) * bc_loss
                     bc_error += bc_loss.detach()
+                if mirror:
+                    # The minibatch is already shuffled. Use a bounded subset to
+                    # regularize the actor only. Keep the PPO ratios on-policy.
+                    sub = idx[:512]
+                    reflected = ac.obs_normalizer.normalize(
+                        mirror_obs(flat_obs[sub])
+                    )
+                    mismatch = ac.actor(reflected) - mirror_joints(
+                        new_mu[: len(sub)]
+                    )
+                    symmetry_loss = mismatch.square().mean()
+                    loss = loss + config.mirror_weight * symmetry_loss
+                    mirror_error += symmetry_loss.detach()
                 ppo_opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(ac.parameters(), config.max_grad_norm)
@@ -747,6 +835,11 @@ def train_amp_ppo(
             last_metrics["groups/mixed/stage"] = float(groups.stage)
         if cloning is not None:
             last_metrics["bc/replay_mse"] = float(bc_error) / max(n_mb, 1)
+        if mirror:
+            last_metrics["ppo/mirror_mse"] = float(mirror_error) / max(n_mb, 1)
+            last_metrics["ppo/mirror_loss"] = (
+                config.mirror_weight * last_metrics["ppo/mirror_mse"]
+            )
         if not all(math.isfinite(v) for v in last_metrics.values()):
             raise RuntimeError(
                 f"Non-finite AMP-PPO metric at iter {it + 1}: {last_metrics}"

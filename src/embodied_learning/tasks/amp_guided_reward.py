@@ -6,6 +6,11 @@ import torch
 from torch import Tensor
 
 from embodied_learning.tasks.amp_progress import ProgressReward
+from embodied_learning.tasks.amp_transfer import (
+    TransferHistory,
+    hurdle_posture_cost,
+    shape_transfer_terms,
+)
 
 
 class GuidedProgress(ProgressReward):
@@ -17,6 +22,7 @@ class GuidedProgress(ProgressReward):
         self.landed = torch.zeros_like(self.swing)
         self.hold = torch.zeros_like(self.lead, dtype=torch.long)
         self.foot_best = torch.full_like(self.best, -torch.inf)
+        self.transfer_history = TransferHistory(n, boxes, device)
 
     def reset(self, ids: Tensor, distance: Tensor) -> None:
         super().reset(ids, distance)
@@ -24,6 +30,7 @@ class GuidedProgress(ProgressReward):
         self.landed[ids] = False
         self.hold[ids] = 0
         self.foot_best[ids] = -torch.inf
+        self.transfer_history.reset(ids)
 
     def seed(
         self,
@@ -54,6 +61,9 @@ class GuidedProgress(ProgressReward):
             (sole[:, None, :] / (high[..., 2:3] + 0.06)).clamp(0, 1),
         )
         self.foot_best[ids] = front.amax(1)
+        self.transfer_history.seed(
+            ids, bar[..., None] & (front[:, None, :] >= low[..., 0:1] - 0.20)
+        )
 
     def guided(
         self,
@@ -69,6 +79,10 @@ class GuidedProgress(ProgressReward):
         drive: Tensor,
         gate: Tensor,
         stalled: Tensor,
+        *,
+        torso_quat: Tensor | None = None,
+        root_ang_vel_b: Tensor | None = None,
+        foot_speed: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, dict[str, Tensor]]:
         """Shape controlled transfer and require sustained supported recovery."""
         low, high = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
@@ -109,23 +123,83 @@ class GuidedProgress(ProgressReward):
         # Avoid rewarding a stationary double stance. Relax the pace constraint
         # only during a supported transfer, not merely near the obstacle.
         rising = (sole.amax(1) > 0.018) & (contact.sum(1) == 1)
-        moving = transfer & supported & rising & ~stalled
-        terms["field_vel_track"] *= torch.where(transfer, 0.3, 1.0)
-        terms["heading_align"] *= torch.where(transfer, 0.45, 1.0)
-        terms["sdf_barrier"] *= torch.where(transfer & supported, 0.4, 1.0)
-        gate = torch.where(moving, torch.ones_like(gate), gate)
-        drive = torch.where(transfer, drive.clamp_max(0.10), drive)
+        signals: dict[str, Tensor] = {}
+        shaped = torso_quat is not None
+        if torso_quat is not None:
+            if root_ang_vel_b is None or foot_speed is None:
+                raise ValueError(
+                    "Shaped transfer requires both angular and foot speeds."
+                )
+            ctx = events["amp_context"]
+            free = (ctx != 1) & ~events["under_roof"] & ~passage
+            hurdle = (ctx == 2) & free
+            flat = (ctx == 0) & free
+            eligible_bars = bar & hurdle[:, None]
+            weight = shape_transfer_terms(
+                terms,
+                aux["sdf"],
+                front,
+                rear,
+                low[..., 0],
+                high[..., 0],
+                eligible_bars,
+                supported,
+            )
+            # Sharing support with the roof recovery logic is intentional.
+            # Torso lean incurs a bounded cost without invalidating a landing.
+            posture = hurdle_posture_cost(torso_quat, root_ang_vel_b) * hurdle
+            slip, drag = self.transfer_history.gait_costs(
+                contact, foot_speed, sole, flat | hurdle, flat
+            )
+            transfer = weight > 0
+            loaded = supported & ~stalled
+            moving = transfer & loaded & rising
+            preparing = self.transfer_history.prepare(
+                eligible_bars
+                & ~self.lead
+                & (foremost[:, None] >= low[..., 0] - 0.40),
+                loaded & contact.all(1),
+                velocity,
+                self.progress_ratio,
+            )
+            gate = torch.where(moving | preparing, torch.ones_like(gate), gate)
+            # Match the drive cap inside and outside the transfer. Restore the
+            # original roof shaping below. Only new records receive extra credit.
+            fraction = self.progress_ratio.clamp_max(1.0)
+            drive = torch.where(free, 0.35 * fraction - 0.12 * stalled, drive)
+            moving_bonus = 0.10 * weight * fraction * moving
+            moving_bonus -= posture + slip + drag
+            signals.update(
+                hurdle_posture_cost=posture,
+                foot_slip_cost=slip,
+                foot_drag_cost=drag,
+                preparation_gate=preparing,
+            )
+        else:
+            if root_ang_vel_b is not None or foot_speed is not None:
+                raise ValueError("Shaped transfer requires a torso quaternion.")
+            moving = transfer & supported & rising & ~stalled
+            terms["field_vel_track"] *= torch.where(transfer, 0.3, 1.0)
+            terms["heading_align"] *= torch.where(transfer, 0.45, 1.0)
+            terms["sdf_barrier"] *= torch.where(transfer & supported, 0.4, 1.0)
+            gate = torch.where(moving, torch.ones_like(gate), gate)
+            drive = torch.where(transfer, drive.clamp_max(0.10), drive)
+            moving_bonus = 0.30 * moving
         drive = torch.where(passage, drive.clamp_max(0.20), drive)
         # Credit new lift before overlap, then clearance and a loaded landing.
+        lift_distance = 0.20 if shaped else 0.34
         approach = (
             near[..., None]
-            & (front[:, None, :] >= low[..., 0:1] - 0.34)
+            & (front[:, None, :] >= low[..., 0:1] - lift_distance)
             & (rear[:, None, :] <= high[..., 0:1])
             & supported[:, None, None]
         )
         height = (sole[:, None, :] / (high[..., 2:3] + 0.06)).clamp(0, 1)
-        delta = (height - self.lift).clamp_min(0.0) * approach
-        self.lift += delta
+        if shaped:
+            delta = self.transfer_history.lift_delta(self.lift, height, approach)
+        else:
+            delta = (height - self.lift).clamp_min(0.0) * approach
+            self.lift += delta
         swing = (
             approach
             & (front[:, None, :] >= low[..., 0:1])
@@ -181,7 +255,7 @@ class GuidedProgress(ProgressReward):
             - 1.25 * head_pass
             + 5.0 * recovered.sum(1)
         )
-        effort += 0.30 * moving + 0.32 * (foot_gain / 0.024) * passage * supported
+        effort += moving_bonus + 0.32 * (foot_gain / 0.024) * passage * supported
         unstable = (over / 0.10).clamp_max(1.0) + ((tilt - 0.42) / 0.25).clamp(
             0.0, 1.0
         )
@@ -202,5 +276,6 @@ class GuidedProgress(ProgressReward):
                 foot_landing=landed,
                 roof_recovery=recovered.sum(1),
                 stalled=stalled,
+                **signals,
             ),
         )
