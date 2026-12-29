@@ -750,10 +750,13 @@ def train_amp_ppo(
 
         total_batch = flat_obs.shape[0]
         mb_size = max(1, total_batch // config.mini_batches)
-        flat_logp_m = flat_val_m = flat_mu_m = flat_sd_m = None
+        flat_act_m = flat_logp_m = flat_val_m = flat_mu_m = flat_sd_m = None
         if config.mirror_augment:
-            # Capture theta_old outputs on reflected rollout states once per iter
-            # so augmented PPO ratios and KL start cleanly at 1 and 0 on epoch 0.
+            # Capture theta_old outputs on reflected rollout states and recenter
+            # mirrored actions onto mu_old(M(s)) + M(a - mu_old(s)) so the
+            # reflected exploration noise stays O(1 sigma) on-policy even on OOD
+            # states where mu_old(M(s)) != M(mu_old(s)).
+            flat_act_m = torch.empty_like(flat_act)
             flat_logp_m = torch.empty_like(flat_logp)
             flat_val_m = torch.empty_like(flat_val)
             flat_mu_m = torch.empty_like(flat_mu)
@@ -767,15 +770,13 @@ def train_amp_ppo(
                         if scales is not None
                         else None
                     )
-                    lp_m, _, v_m, mu_m, sd_m = ac.evaluate(
-                        mirror_obs(flat_obs[sl]),
-                        mirror_joints(flat_act[sl]),
-                        s_mb,
-                    )
-                    flat_logp_m[sl] = lp_m
+                    dist_m, v_m = ac._dist(mirror_obs(flat_obs[sl]), s_mb)
+                    act_m = dist_m.mean + mirror_joints(flat_act[sl] - flat_mu[sl])
+                    flat_act_m[sl] = act_m
+                    flat_logp_m[sl] = dist_m.log_prob(act_m).sum(dim=-1)
                     flat_val_m[sl] = v_m
-                    flat_mu_m[sl] = mu_m
-                    flat_sd_m[sl] = sd_m
+                    flat_mu_m[sl] = dist_m.mean
+                    flat_sd_m[sl] = dist_m.stddev
         pi_loss_acc = 0.0
         vf_loss_acc = 0.0
         kl_acc = 0.0
@@ -794,7 +795,7 @@ def train_amp_ppo(
                     # The rollout is flattened time-major, then shuffled.
                     mb_scales,
                 )
-                ratio = (new_logp - flat_logp[idx]).exp()
+                ratio = (new_logp - flat_logp[idx]).clamp(-20.0, 20.0).exp()
                 surr1 = -flat_adv[idx] * ratio
                 surr2 = -flat_adv[idx] * ratio.clamp(
                     1.0 - config.clip_param, 1.0 + config.clip_param
@@ -812,7 +813,8 @@ def train_amp_ppo(
                 new_mu_m = new_sd_m = None
                 if config.mirror_augment:
                     assert (
-                        flat_logp_m is not None
+                        flat_act_m is not None
+                        and flat_logp_m is not None
                         and flat_val_m is not None
                         and flat_mu_m is not None
                         and flat_sd_m is not None
@@ -820,11 +822,13 @@ def train_amp_ppo(
                     new_logp_m, entropy_m, new_val_m, new_mu_m, new_sd_m = (
                         ac.evaluate(
                             mirror_obs(flat_obs[idx]),
-                            mirror_joints(flat_act[idx]),
+                            flat_act_m[idx],
                             mb_scales,
                         )
                     )
-                    ratio_m = (new_logp_m - flat_logp_m[idx]).exp()
+                    ratio_m = (
+                        (new_logp_m - flat_logp_m[idx]).clamp(-20.0, 20.0).exp()
+                    )
                     surr1_m = -flat_adv[idx] * ratio_m
                     surr2_m = -flat_adv[idx] * ratio_m.clamp(
                         1.0 - config.clip_param, 1.0 + config.clip_param

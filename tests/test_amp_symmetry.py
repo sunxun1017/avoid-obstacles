@@ -474,3 +474,63 @@ def test_symmetrize_joint_scale_averages_left_right_without_sign_flip() -> None:
     torch.testing.assert_close(sym[15:22], sym[22:29])
     torch.testing.assert_close(sym[12:15], v[12:15])
     assert (sym > 0).all()
+
+
+def test_mirror_augment_stays_bounded_under_large_ood_asymmetry(
+    tmp_path: Path,
+) -> None:
+    """Large initial OOD mirror mismatch + small std must not explode ratio_m."""
+    torch.manual_seed(99)
+
+    class _OodAsymEnv(_ContextualCompactEnv):
+        def __init__(self) -> None:
+            super().__init__()
+            self._fixed_obs = torch.randn(self.num_envs, 175) * 3.0
+            self._fixed_obs[:, 0] = 4.0
+
+        def reset(self) -> torch.Tensor:
+            return self._fixed_obs.clone()
+
+        def step(self, actions: torch.Tensor):
+            _, rew, dones, infos = super().step(actions)
+            rew = torch.where(
+                torch.arange(self.num_envs) % 2 == 0,
+                torch.full_like(rew, -4.0),
+                rew,
+            )
+            return self._fixed_obs.clone(), rew, dones, infos
+
+    bank = AmpMotionBank(
+        s_t=torch.randn(24, 83),
+        s_next=torch.randn(24, 83),
+        category_ids=torch.zeros(24, dtype=torch.long),
+        categories=("locomotion",),
+        clips=(),
+        manifest_digest="ood-asym",
+        transition_context=torch.arange(24) % 3,
+    )
+    cfg = AmpPpoConfig(
+        iterations=10,
+        rollout_steps=8,
+        epochs=5,
+        mini_batches=2,
+        learning_rate=1e-4,
+        init_noise_std=0.12,
+        hidden_dims=(32,),
+        mirror_weight=0.20,
+        mirror_augment=True,
+        entropy_coef=0.001,
+        amp=AmpConfig(
+            contextual=True,
+            disc_hidden_dims=(16,),
+            disc_batch_size=8,
+            replay_buffer_size=64,
+            disc_target_loss=0.12,
+        ),
+    )
+    recs: list[dict[str, float]] = []
+    train_amp_ppo(_OodAsymEnv(), bank, cfg, tmp_path, on_metrics=recs.append)
+    assert len(recs) == 10
+    assert all(abs(r["ppo/pi_loss"]) < 1.0 for r in recs)
+    assert all(r["ppo/kl"] < 0.5 for r in recs)
+    assert recs[-1]["ppo/mirror_mse"] < recs[0]["ppo/mirror_mse"]
