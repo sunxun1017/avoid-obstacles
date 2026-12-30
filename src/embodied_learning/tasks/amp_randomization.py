@@ -255,7 +255,7 @@ class AmpDomainRandomizer:
         vel[:, :2] += (2.0 * torch.rand((len(due), 2), device=self.device) - 1.0) * (
             amp * scale
         )
-        robot.write_root_velocity_to_sim(vel, env_ids=due)
+        robot.write_root_link_velocity_to_sim(vel, env_ids=due)
         pushed[due] = True
         return pushed
 

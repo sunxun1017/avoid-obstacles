@@ -188,7 +188,7 @@ def test_domain_randomizer_profiles_scaling_push_and_delay() -> None:
     written: list[torch.Tensor] = []
     robot = SimpleNamespace(
         data=SimpleNamespace(root_link_vel_w=torch.zeros(64, 6)),
-        write_root_velocity_to_sim=lambda v, env_ids: written.append(v.clone()),
+        write_root_link_velocity_to_sim=lambda v, env_ids: written.append(v.clone()),
     )
     dr.push_timer.zero_()
     in_swing = torch.arange(64) >= 32
