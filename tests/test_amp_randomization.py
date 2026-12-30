@@ -270,6 +270,9 @@ class _DrDummyEnv:
     def __init__(self) -> None:
         self.dr_cfg = randomization_profile("deploy")
         self.strengths: list[float] = []
+        self.parking = SimpleNamespace(strength=0.0)
+        self.reset_phase = torch.zeros(self.num_envs, dtype=torch.long)
+        self.state = SimpleNamespace(groups=SimpleNamespace(stage=0))
 
     def set_dr_strength(self, s: float) -> None:
         self.strengths.append(s)
@@ -313,10 +316,19 @@ def test_ppo_dr_ramp_and_init_load_critic(tmp_path: Path) -> None:
     env = _DrDummyEnv()
     recs: list[dict[str, float]] = []
     stage1_ckpt = train_amp_ppo(
-        env, bank, base_cfg, tmp_path / "stage1", on_metrics=recs.append
+        env,
+        bank,
+        base_cfg,
+        tmp_path / "stage1",
+        on_metrics=recs.append,
+        extra_metadata={
+            "env_options": {"parking_strength": 1.0},
+            "stand_origin": -250,
+        },
     )
     assert env.strengths == [0.0, 0.5, 1.0]
     assert [r["dr/strength"] for r in recs] == [0.5, 1.0]
+    assert env.state.groups.stage == 0
 
     # Resume rejects changing dr_ramp_iters.
     with pytest.raises(ValueError, match="dr_ramp_iters"):
@@ -328,18 +340,47 @@ def test_ppo_dr_ramp_and_init_load_critic(tmp_path: Path) -> None:
             resume=stage1_ckpt,
         )
 
-    # Warm-start with init_load_critic preserves obs_normalizer count and critic.
+    # Warm-start preserves obs_normalizer, critic, parking=1, and stage=1.
     ac_src, _ = load_amp_policy(stage1_ckpt, device="cpu")
     src_norm_count = ac_src.obs_normalizer.count.clone()
+    env2 = _DrDummyEnv()
+    recs2: list[dict[str, float]] = []
     stage2_ckpt = train_amp_ppo(
-        _DrDummyEnv(),
+        env2,
         bank,
-        replace(base_cfg, iterations=1, init_load_critic=True),
+        replace(
+            base_cfg, iterations=1, init_load_critic=True, low_noise_cohort=True
+        ),
         tmp_path / "stage2",
         init_from=stage1_ckpt,
+        on_metrics=recs2.append,
+        extra_metadata={"env_options": {"parking_strength": 0.0}},
     )
+    assert env2.parking.strength == pytest.approx(1.0)
+    assert env2.state.groups.stage == 1
+    assert recs2[0]["standing/command_mix"] == pytest.approx(1.0)
+    assert recs2[0]["groups/mixed/stage"] == pytest.approx(1.0)
+    assert recs2[0]["exploration/std_cap"] <= 0.25 + 1e-6
     ac_dst, _ = load_amp_policy(stage2_ckpt, device="cpu")
     torch.testing.assert_close(ac_dst.obs_normalizer.count, src_norm_count)
     # Warm-start with init_load_critic keeps log_std in the gentle Stage 2 band.
     sd = ac_dst.log_std.exp()
     assert float(sd.min()) >= 0.08 and float(sd.max()) <= 0.24
+
+    # Resuming Stage 2 preserves stage_unlocked and parking_strength=1.0.
+    env3 = _DrDummyEnv()
+    recs3: list[dict[str, float]] = []
+    train_amp_ppo(
+        env3,
+        bank,
+        replace(
+            base_cfg, iterations=1, init_load_critic=True, low_noise_cohort=True
+        ),
+        tmp_path / "stage2",
+        resume=stage2_ckpt,
+        on_metrics=recs3.append,
+        extra_metadata={"env_options": {"parking_strength": 0.0}},
+    )
+    assert env3.parking.strength == pytest.approx(1.0)
+    assert env3.state.groups.stage == 1
+    assert recs3[0]["groups/mixed/stage"] == pytest.approx(1.0)

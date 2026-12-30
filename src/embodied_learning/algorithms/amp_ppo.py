@@ -513,6 +513,14 @@ def train_amp_ppo(
         torch.set_rng_state(ckpt["torch_rng"].cpu())
         if ckpt.get("cuda_rng"):
             torch.cuda.set_rng_state_all([r.cpu() for r in ckpt["cuda_rng"]])
+        if extra_metadata is not None:
+            src_meta = ckpt.get("extra_metadata") or {}
+            if "stand_origin" in src_meta:
+                extra_metadata.setdefault("stand_origin", src_meta["stand_origin"])
+            if "stage_unlocked" in src_meta:
+                extra_metadata.setdefault(
+                    "stage_unlocked", bool(src_meta["stage_unlocked"])
+                )
     elif init_from is not None:
         ckpt = _load_training_checkpoint(init_from, device, config.amp)
         if (
@@ -546,6 +554,12 @@ def train_amp_ppo(
                     .clamp(math.log(lo), math.log(hi))
                 )
         disc.load_state_dict(ckpt["amp_discriminator"], strict=True)
+        if extra_metadata is not None:
+            src_meta = ckpt.get("extra_metadata") or {}
+            src_opts = src_meta.get("env_options") or {}
+            if float(src_opts.get("parking_strength", 0.0)) >= 1.0:
+                extra_metadata.setdefault("stand_origin", -250)
+            extra_metadata.setdefault("stage_unlocked", True)
 
     if cloning is not None:
         start_report = cloning.prepare(
@@ -592,9 +606,12 @@ def train_amp_ppo(
         assert extra_metadata is not None
         origin = extra_metadata.setdefault("stand_origin", start_iter)
         parking.strength = parking_schedule(start_iter, origin)
+    stage_unlocked = bool(
+        extra_metadata is not None and extra_metadata.get("stage_unlocked", False)
+    )
     groups = getattr(getattr(env, "state", None), "groups", None)
     if groups is not None:
-        groups.stage = int(start_iter >= 1000)
+        groups.stage = 1 if stage_unlocked else int(start_iter >= 1000)
     dr_cfg = getattr(env, "dr_cfg", None)
     dr_enabled = bool(dr_cfg is not None and getattr(dr_cfg, "enabled", False))
     set_dr_strength = getattr(env, "set_dr_strength", None)
@@ -630,7 +647,7 @@ def train_amp_ppo(
     freeze_norm = cloning is not None or config.init_load_critic
     for it in range(start_iter, start_iter + config.iterations):
         if groups is not None:
-            groups.stage = int(it >= 1000)
+            groups.stage = 1 if stage_unlocked else int(it >= 1000)
         dr_strength: float | None = None
         if dr_enabled and callable(set_dr_strength):
             dr_strength = (
@@ -641,7 +658,7 @@ def train_amp_ppo(
             set_dr_strength(dr_strength)
         if scales is not None:
             quiet, cap = exploration_schedule(it)
-            if cloning is not None:
+            if cloning is not None or config.init_load_critic:
                 cap = min(cap, 0.25)
             scales[::4] = quiet
             with torch.no_grad():
