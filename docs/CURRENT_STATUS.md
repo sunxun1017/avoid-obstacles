@@ -575,4 +575,24 @@ PYTHONPATH=src:. python tools/experiments/train_amp_traversal.py \
     - **`Stage 2 D2_2850`**：**`203 / 288 (70.5%)`**（`col=60, fall=31`；`var_bar 45/45, var_mixed 53/56, tilted_bar 34/47, var_roof 34/48, narrow_bar 31/56, broken_bar 6/36`）。
     - **`Stage 2 D2_2950`**：**`223 / 288 (77.4%)`**（`col=41, fall=35`，摔倒降 **82%**；**`var_bar 45/45 (100%)`、`var_mixed 52/56 (92.9%)`、`tilted_bar 38/47 (80.9%)`、`var_roof 34/48 (70.8%)`、`narrow_bar 38/56 (67.9%)`、`broken_bar 16/36 (44.4%, 仅 5 摔)`**）。
   - **未见 18 几何 + 满强度 `deploy` DR 压力（`SAFE_REACH`，因终点每 5 s 仍有外推不适用静立判定）**：`Stage 1 C2_4500` **`0 / 288 (0.0%，288/288 全摔)`** → **`Stage 2 D2_2850` `125 / 288 (43.4%, col=52, fall=148)`**、**`D2_2950` `112 / 288 (38.9%, col=46, fall=163)`**。
-- **Stage 2 候选结论**：`model_2950.pt`（`59155be00f70`，未见盲测最强 `77.4%` + `144/144`）、`model_2850.pt`（`fa5886832dd1`，满 DR 抗压最强 `43.4%` + 对称 `27/21` + `144/144`）与 `model_2900.pt`（`743372be07fe`，对称与步态最均衡 `26/22` + `144/144`）均可作为已验证的 Stage 2 泛化专家权重；如需进一步压低平路贴地拖步（`slip 20% → <10%`）同时保持泛化与低顶裕量，可基于 `D2_2950` 增加温和的平路触地滑移/摆腿净空微调（保持 `drive=0.55` 不动）或进入真机在线 LiDAR 闭环 / Student 蒸馏评测。
+- **Stage 2 候选结论（D2 归档为泛化对照，肉眼步态审片未通过）**：`D2_2950 / D2_2850 / D2_2900` 在泛化（未见盲测 `77.4%`）与低顶裕量（`+9–13 cm`）上达标，但本机高清视频渲染与步态核查否决了其平路步态自然度，转为保留对照并启动下述 Stage 2 Arm D3 重训。
+
+### 2026-12-31 · D2 高清视频审片否决、拖地/瘸步根因定位与 Stage 2 Arm D3 启动核验
+
+- **本机对比视频渲染与审片结论（`runs/g1-amp-stage2-D2-20261230/play/`）**：
+  - 在本机 RTX 4060 复现 `C2_4500 / D2_2900 / D2_2950` 6 个 dev 场景（`D2_2900 96/96`、`D2_2950 95/96`）与 3 个未见盲测场景（`tilted / narrow / broken`，`C2_4500 2/48` → `D2_2900 26/48` → `D2_2950 34/48`），并渲染三段高清对比视频（含 0.5× 半速足底近景 `drag-closeup-halfspeed-C2_4500-vs-D2_2900-vs-D2_2950.mp4`）。
+  - 人工肉眼审片给出两条硬性否决：**（1）平路与低顶仍存在明显贴地拖步；（2）行走呈“一条腿向前、另一条腿只是跟上”的不自然瘸步（step-to）**。
+- **逐帧运动学定量核对（对比 `data/amp/g1_scene_v6/` 专家动捕 vs `C2_4500` vs `D2_2950`）**：
+  - **专家动捕基线（平路 `flat_l/r`、`flat_fast_l` 及 115/120 cm 低顶 `roof_115_100_l`）**：左右脚完全对称交替迈过（`L / R` 单支撑腾空均 **`0.26–0.28 s`**、摆腿峰值离地 **`5.8–6.2 cm`**、触地时前脚领先支撑脚 **`land_dx = +20.3 ~ +25.1 cm`**、`0` 步 `<10 cm`、1.5 s EMA 偏置 `p90 = 3.2–3.8 cm`）。
+  - **Stage 1 `C2_4500`**：步幅保持对称交替（`bar_06` `L/R p90 = +23.6 / +22.7 cm`、`roof_117` `+26.0 / +25.8 cm`、单局差 `|L-R| = 1.4–1.6 cm`、双脚着地 `40–42%`），主要不足是平路离地偏低（`zmax = 0.5–2.3 cm`）。
+  - **Stage 2 `D2_2950`（退化为拖地瘸步局部最优）**：在满强度 `deploy` DR（高频推扰 + 低摩擦 + 延迟）下且缺乏物理清地/交替步态塑形，叠加 `D2` 热启后 `adv_gate` 长期压低至 `0.00–0.07`，策略陷入“左脚前探、右脚贴地跟进”的宽前后支撑面防御碎步：`bar_06 / bar_14 / roof_117` 全 16/16 局均为左脚占优（`L_p90 = 18.9–20.0 cm` vs `R_p90 = 8.9–11.4 cm`），左脚触地 `land_dx = +8.5 ~ +9.9 cm`、**右脚触地反而落在左脚后方 `-2.7 ~ -3.5 cm`（92% 右步未能跨过左脚 `10 cm`）**；单步腾空缩至 **`0.06–0.08 s`**、抬脚仅 **`0.2–0.6 cm`**、双脚着地升至 **`57%`**、1.5 s EMA 偏置升至 **`6.4–8.4 cm`**（`mirror_augment` 仅约束策略函数左右等变，无法阻止对称策略自发对称性破缺落入成对的瘸步极限环）。
+- **完整四项防拖地 + 防瘸步交替步态塑形实现（`--anti-drag`，提交 `7dbbb1c`）**：
+  - 在 [amp_guided_reward.py](../src/embodied_learning/tasks/amp_guided_reward.py)、[cat_amp_env.py](../src/embodied_learning/simulators/mjlab/cat_amp_env.py)、[amp_ppo.py](../src/embodied_learning/algorithms/amp_ppo.py)、[train_amp_traversal.py](../tools/experiments/train_amp_traversal.py) 与 [run_amp_stages.sh](../tools/experiments/run_amp_stages.sh) 实现可开关的 `--anti-drag`（`G1_ANTI_DRAG=1`，完整保留 `drive=0.55`、`narrow_hurdle`、`mirror_augment`、`deploy` DR 与 64 随机场景，不与 `refined_rewards` 混用）：
+    1. `foot_drag_cost`（`0.35`）：惩罚摆动快移（`v > 0.15 m/s`）时足底低于 `6 cm`（低顶 `5 cm`），乘 `move_active`。
+    2. `foot_slip_cost`（`0.35`）：惩罚触地时最低材料点切向滑动（`v > 0.10 m/s`），全阶段（含制动/站立）生效。
+    3. `gait_limp_cost`（`0.40`）：追踪沿航向有符号前后脚距 `dx = (p_L - p_R)·heading` 的 `1.5 s` EMA，超 `4.2 cm` 死区线性惩罚（跨栏/站立暂停衰减）。
+    4. `alt_step_bonus`（`2.50`）：对严格左右交替（`f != last_step_foot`）单支撑腾空（峰值在 `0.26 s`）、足底抬升（`5–6 cm`）且触地迈过支撑脚（速度自适应目标 `(0.48 * v_target).clamp(0.14, 0.26)`）的迈步给事件奖励，受 `walk_free & ~stalled` 与沿势场前向速度门控防原地刷分。
+  - **离线标定与全量单测**：四项合并后在全部 5 条专家动捕上净值为正（**`+0.014 ~ +0.056 / step`**，其中 `limp = -0.000`），在 `D2_2950` 拖地瘸步上净惩罚 **`-0.38 ~ -0.44 / step`**；[test_amp_randomization.py](../tests/test_amp_randomization.py) 与 [test_amp_stage_options.py](../tests/test_amp_stage_options.py) 补齐滑移/瘸步/同脚连点/交替步回归测试，本机全量 `pytest tests --ignore=tests/test_scan.py -q` **`969 passed`**、`ruff check` / `ruff format` 全通过。
+- **Stage 2 Arm D3 启动核验（`zjut` `runs/g1-amp-stage2-D3-20261231/D`，提交 `7dbbb1c`，GPU 6）**：
+  - 决策从**本身步态对称且无瘸步惯性的 Stage 1 `C2_4500`**（`88a257213a43`）干净热启（而非在已固化瘸步的 `D2_2950` 上打补丁），复用 `D2` 经校验的 201 份 `train_field_cache` 与 `dev-cache`，配置：`--init-from ...C2.../model_4500.pt --init-critic --iterations 3000 --random-scenes 64 --dr-profile deploy --dr-ramp-iters 500 --anti-drag`（`amp-stage2-D3-train` @ RTX 5090 GPU 6 + `amp-stage2-D3-eval` @ 16 CPU workers）。
+  - 上线前 9 轮实跑核验（`nonfin = 0`，`eval/pairing.json` 144 局初态哈希与 `D2 / C2` 完全一致，均速 `~14.2 s/轮`，预计 `~11.8 h`）：`dr/strength` `0.002 → 0.018`、`groups/mixed/stage = 1`、`standing/command_mix = 1.00`、`all_std` `0.0925 → 0.0915`、`vf_loss` `41.54 → 28.34`、`kl` `0.0295 → 0.0140`、`style_mean` `0.015 → 0.041`，且四项新步态指标已全部上线并同向改善：**`foot_drag_cost` `0.1275 → 0.1120`、`foot_slip_cost` `0.0230 → 0.0190`、`gait_limp_cost` `0.0303 → 0.0233`、`alt_step_bonus` `0.0109 → 0.0124`**。建议在 `iter 300–500`（约 1.5–2 h）抽检 `model_500.pt` 的离地高度、左右 `land_dx` 对称性与低顶净空。
