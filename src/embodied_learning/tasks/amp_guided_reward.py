@@ -24,6 +24,11 @@ class GuidedProgress(ProgressReward):
         self.hold = torch.zeros_like(self.lead, dtype=torch.long)
         self.foot_best = torch.full_like(self.best, -torch.inf)
         self.transfer_history = TransferHistory(n, boxes, device)
+        self.swing_air = torch.zeros((n, 2), device=device, dtype=torch.float32)
+        self.swing_zmax = torch.zeros((n, 2), device=device, dtype=torch.float32)
+        self.prev_contact = torch.ones((n, 2), device=device, dtype=torch.bool)
+        self.last_step_foot = torch.full((n,), -1, device=device, dtype=torch.long)
+        self.foot_dx_ema = torch.zeros((n,), device=device, dtype=torch.float32)
 
     def reset(self, ids: Tensor, distance: Tensor) -> None:
         super().reset(ids, distance)
@@ -33,6 +38,11 @@ class GuidedProgress(ProgressReward):
         self.hold[ids] = 0
         self.foot_best[ids] = -torch.inf
         self.transfer_history.reset(ids)
+        self.swing_air[ids] = 0.0
+        self.swing_zmax[ids] = 0.0
+        self.prev_contact[ids] = True
+        self.last_step_foot[ids] = -1
+        self.foot_dx_ema[ids] = 0.0
 
     def seed(
         self,
@@ -85,12 +95,16 @@ class GuidedProgress(ProgressReward):
         torso_quat: Tensor | None = None,
         root_ang_vel_b: Tensor | None = None,
         foot_speed: Tensor | None = None,
+        foot_dx: Tensor | None = None,
         narrow_hurdle: bool = False,
+        anti_drag: bool = False,
         allow_bypass: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, dict[str, Tensor]]:
         """Shape controlled transfer and require sustained supported recovery."""
         if narrow_hurdle and torso_quat is not None:
             raise ValueError("Cannot combine narrow_hurdle with shaped transfer.")
+        if anti_drag and torso_quat is not None:
+            raise ValueError("Cannot combine anti_drag with shaped transfer.")
         low, high = boxes[..., :3] - boxes[..., 3:], boxes[..., :3] + boxes[..., 3:]
         valid = boxes[..., 3] > 0
         roof = valid & (low[..., 2] > 0.6)
@@ -187,7 +201,9 @@ class GuidedProgress(ProgressReward):
                 preparation_gate=preparing,
             )
         else:
-            if root_ang_vel_b is not None or foot_speed is not None:
+            if root_ang_vel_b is not None or (
+                foot_speed is not None and not anti_drag
+            ):
                 raise ValueError("Shaped transfer requires a torso quaternion.")
             if narrow_hurdle:
                 # Budget single-support swing bonus per foot per bar (~0.56 s at
@@ -209,6 +225,114 @@ class GuidedProgress(ProgressReward):
             gate = torch.where(moving, torch.ones_like(gate), gate)
             drive = torch.where(transfer, drive.clamp_max(0.10), drive)
             moving_bonus = 0.30 * moving
+            if anti_drag:
+                if foot_speed is None:
+                    raise ValueError("Anti-drag penalties require foot_speed.")
+                crouched = events["under_roof"] | passage
+                h_target = torch.where(crouched, 0.05, 0.06)[:, None]
+                moving_foot = ((foot_speed - 0.15) / 0.60).clamp(0.0, 1.0)
+                low_gap = ((h_target - sole) / h_target).clamp(0.0, 1.0).square()
+                mw = aux.get("move_weight")
+                move_active = (
+                    mw.clamp(0.0, 1.0) if mw is not None else torch.ones_like(x)
+                )
+                drag = 0.35 * (moving_foot * low_gap).sum(dim=1) * move_active
+                slip_rate = ((foot_speed - 0.10) / 0.50).clamp(0.0, 1.0).square()
+                slip = 0.35 * (contact.to(dtype=foot_speed.dtype) * slip_rate).sum(
+                    dim=1
+                )
+                dx_signed = (
+                    foot_dx
+                    if foot_dx is not None
+                    else 0.5
+                    * ((front[:, 0] + rear[:, 0]) - (front[:, 1] + rear[:, 1]))
+                )
+                walk_free = (
+                    (move_active > 0.5)
+                    & (aux["goal_dist"] > 0.45)
+                    & (~transfer)
+                    & safe
+                )
+                alpha = 0.02 / 1.5
+                self.foot_dx_ema = torch.where(
+                    walk_free,
+                    (1.0 - alpha) * self.foot_dx_ema + alpha * dx_signed,
+                    0.90 * self.foot_dx_ema,
+                )
+                limp = (
+                    0.40
+                    * ((self.foot_dx_ema.abs() - 0.042) / 0.055).clamp(0.0, 1.0)
+                    * walk_free.to(dtype=foot_speed.dtype)
+                )
+                touchdown = contact & (~self.prev_contact)
+                air_td = self.swing_air
+                zmax_td = self.swing_zmax
+                land_dx = torch.stack((dx_signed, -dx_signed), dim=1)
+                target_dx = (0.48 * aux["target_speed"]).clamp(0.14, 0.26)[:, None]
+                air_q = ((air_td - 0.08) / 0.18).clamp(0.0, 1.0) * (
+                    (0.60 - air_td) / 0.15
+                ).clamp(0.0, 1.0)
+                z_q = ((zmax_td - 0.012) / (h_target - 0.012)).clamp(0.0, 1.0)
+                dx_q = (land_dx / target_dx).clamp(0.0, 1.0)
+                foot_idx = torch.tensor((0, 1), device=x.device, dtype=torch.long)[
+                    None, :
+                ]
+                alt_ok = (self.last_step_foot[:, None] == -1) | (
+                    self.last_step_foot[:, None] != foot_idx
+                )
+                guidance = aux.get("guidance")
+                if guidance is not None:
+                    dir_xy = guidance[:, 1, :2]
+                    unit_dir = dir_xy / dir_xy.norm(dim=-1, keepdim=True).clamp_min(
+                        1e-6
+                    )
+                    fwd_speed = (velocity[:, :2] * unit_dir).sum(dim=-1)
+                else:
+                    heading = aux.get("heading_xy")
+                    fwd_speed = (
+                        (velocity[:, :2] * heading).sum(dim=-1)
+                        if heading is not None
+                        else velocity[:, 0]
+                    )
+                fwd_gate = (fwd_speed / 0.20).clamp(0.0, 1.0)[:, None]
+                valid_td = (
+                    touchdown & alt_ok & walk_free[:, None] & (~stalled[:, None])
+                )
+                step_q = (
+                    air_q
+                    * z_q
+                    * dx_q
+                    * valid_td.to(dtype=foot_speed.dtype)
+                    * fwd_gate
+                )
+                alt_step = 2.50 * step_q.sum(dim=1)
+                stepped = valid_td & (land_dx >= 0.02) & (air_td >= 0.08)
+                step_l, step_r = stepped[:, 0], stepped[:, 1]
+                new_last = self.last_step_foot
+                new_last = torch.where(step_l & ~step_r, 0, new_last)
+                new_last = torch.where(step_r & ~step_l, 1, new_last)
+                new_last = torch.where(~walk_free, -1, new_last)
+                self.last_step_foot = new_last
+                single_sup = contact.sum(dim=1, keepdim=True) == 1
+                in_air = ~contact
+                self.swing_air = torch.where(
+                    in_air,
+                    self.swing_air + torch.where(single_sup, 0.02, 0.0),
+                    torch.zeros_like(self.swing_air),
+                )
+                self.swing_zmax = torch.where(
+                    in_air,
+                    torch.maximum(self.swing_zmax, sole),
+                    torch.zeros_like(self.swing_zmax),
+                )
+                self.prev_contact = contact.clone()
+                moving_bonus = moving_bonus + alt_step - (drag + slip + limp)
+                signals.update(
+                    foot_drag_cost=drag,
+                    foot_slip_cost=slip,
+                    gait_limp_cost=limp,
+                    alt_step_bonus=alt_step,
+                )
         drive = torch.where(passage, drive.clamp_max(0.20), drive)
         # Credit new lift before overlap, then clearance and a loaded landing.
         lift_distance = 0.20 if (shaped or narrow_hurdle) else 0.34

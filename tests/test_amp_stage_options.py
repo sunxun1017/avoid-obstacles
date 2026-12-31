@@ -15,6 +15,7 @@ def _settings(
     weight=None,
     *,
     narrow=None,
+    anti_drag=None,
     augment=None,
     resume=False,
     grouped=True,
@@ -23,6 +24,7 @@ def _settings(
         stage_sampling=staged,
         refined_rewards=refined,
         narrow_hurdle=narrow,
+        anti_drag=anti_drag,
         mirror_augment=augment,
         mirror_weight=weight,
         resume=resume,
@@ -33,6 +35,7 @@ def _settings(
                 stage_sampling=True,
                 refined_rewards=False,
                 narrow_hurdle=True,
+                anti_drag=True,
             ),
             saved_mirror_weight=0.20,
             saved_mirror_augment=True,
@@ -44,12 +47,13 @@ def _settings(
 
 
 def test_stage_options_are_opt_in_and_recovered() -> None:
-    assert _settings() == (False, False, False, False, 0.0)
-    assert _settings(True) == (True, False, False, False, 0.05)
-    assert _settings(True, True) == (True, True, False, False, 0.05)
-    assert _settings(True, narrow=True, augment=True) == (
+    assert _settings() == (False, False, False, False, False, 0.0)
+    assert _settings(True) == (True, False, False, False, False, 0.05)
+    assert _settings(True, True) == (True, True, False, False, False, 0.05)
+    assert _settings(True, narrow=True, anti_drag=True, augment=True) == (
         True,
         False,
+        True,
         True,
         True,
         0.20,
@@ -58,10 +62,11 @@ def test_stage_options_are_opt_in_and_recovered() -> None:
         True,
         False,
         False,
+        False,
         True,
         0.0,
     )
-    assert _settings(resume=True) == (True, False, True, True, 0.20)
+    assert _settings(resume=True) == (True, False, True, True, True, 0.20)
 
 
 @pytest.mark.parametrize(
@@ -70,14 +75,17 @@ def test_stage_options_are_opt_in_and_recovered() -> None:
         dict(staged=True, grouped=False),
         dict(refined=True),
         dict(narrow=True),
+        dict(anti_drag=True),
         dict(augment=True),
         dict(weight=0.05),
         dict(staged=True, weight=float("nan")),
         dict(staged=True, weight=-0.1),
         dict(staged=True, weight=0.0),
         dict(staged=True, refined=True, narrow=True),
+        dict(staged=True, refined=True, anti_drag=True),
         dict(resume=True, refined=True),
         dict(resume=True, narrow=False),
+        dict(resume=True, anti_drag=False),
         dict(resume=True, augment=False),
         dict(resume=True, staged=False),
         dict(resume=True, weight=0.1),

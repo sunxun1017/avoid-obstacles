@@ -147,6 +147,8 @@ class _RolloutCounts:
         "hurdle_posture_cost",
         "foot_slip_cost",
         "foot_drag_cost",
+        "gait_limp_cost",
+        "alt_step_bonus",
         "preparation_gate",
     )
 

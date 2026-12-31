@@ -525,7 +525,7 @@ def _stage_settings(
     meta: dict,
     grouped: bool,
     parser: argparse.ArgumentParser,
-) -> tuple[bool, bool, bool, bool, float]:
+) -> tuple[bool, bool, bool, bool, bool, float]:
     """Keep resume sampling, reward and symmetry choices tied to the checkpoint."""
     opts = meta.get("env_options", {})
 
@@ -541,6 +541,7 @@ def _stage_settings(
     staged = flag("stage_sampling")
     refined = flag("refined_rewards")
     narrow = flag("narrow_hurdle")
+    anti_drag = flag("anti_drag")
     augment = flag("mirror_augment", prior=meta.get("saved_mirror_augment", False))
     prior = meta.get("saved_mirror_weight", 0.0)
     weight = args.mirror_weight
@@ -563,11 +564,13 @@ def _stage_settings(
         parser.error(
             "Stage training requires --mirror-augment or positive mirror weight."
         )
-    if not staged and (refined or narrow or augment or weight != 0):
+    if not staged and (refined or narrow or anti_drag or augment or weight != 0):
         parser.error("Refined rewards and symmetry require --stage-sampling.")
     if refined and narrow:
         parser.error("Cannot combine --refined-rewards with --narrow-hurdle.")
-    return staged, refined, narrow, augment, weight
+    if refined and anti_drag:
+        parser.error("Cannot combine --refined-rewards with --anti-drag.")
+    return staged, refined, narrow, anti_drag, augment, weight
 
 
 def main() -> None:
@@ -635,6 +638,12 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Soften/narrow the hurdle window with in-window lift and swing cap.",
+    )
+    parser.add_argument(
+        "--anti-drag",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Add calibrated swing-foot clearance (6/4 cm) and contact slip costs.",
     )
     parser.add_argument(
         "--random-scenes",
@@ -741,6 +750,7 @@ def main() -> None:
             or args.stage_sampling is not None
             or args.refined_rewards is not None
             or args.narrow_hurdle is not None
+            or args.anti_drag is not None
             or args.mirror_augment is not None
             or args.mirror_weight is not None
             or args.random_scenes is not None
@@ -939,6 +949,7 @@ def main() -> None:
         stage_sampling,
         refined,
         narrow_hurdle,
+        anti_drag,
         mirror_augment,
         mirror_weight,
     ) = _stage_settings(args, resume_meta, grouped, parser)
@@ -1067,6 +1078,7 @@ def main() -> None:
         stage_sampling=stage_sampling,
         refined_rewards=refined,
         narrow_hurdle=narrow_hurdle,
+        anti_drag=anti_drag,
         dr_profile=dr_profile,
         random_scenes=random_scenes,
         rsi_prob=0.5,

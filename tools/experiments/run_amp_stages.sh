@@ -96,6 +96,9 @@ elif [[ $arm == D ]]; then
            --random-scenes "${G1_RANDOM_SCENES:-64}"
            --dr-profile "${G1_DR_PROFILE:-deploy}"
            --dr-ramp-iters "${G1_DR_RAMP_ITERS:-500}")
+    if [[ ${G1_ANTI_DRAG:-0} == 1 ]]; then
+        args+=(--anti-drag)
+    fi
 else
     args+=(--bc-steps 3000 --iterations 5000 --mirror-weight 0.05)
     if [[ $arm == B ]]; then

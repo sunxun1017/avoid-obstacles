@@ -120,6 +120,7 @@ class CatAmpEnvOptions:
     stage_sampling: bool = False
     refined_rewards: bool = False
     narrow_hurdle: bool = False
+    anti_drag: bool = False
     dr_profile: str = "none"
     random_scenes: int = 0
 
@@ -357,6 +358,10 @@ class CatAmpEnv:
             raise ValueError("Narrow hurdle rewards require stage sampling.")
         if self.options.narrow_hurdle and self.options.refined_rewards:
             raise ValueError("Cannot combine narrow_hurdle with refined_rewards.")
+        if self.options.anti_drag and not self.options.stage_sampling:
+            raise ValueError("Anti-drag penalties require stage sampling.")
+        if self.options.anti_drag and self.options.refined_rewards:
+            raise ValueError("Cannot combine anti_drag with refined_rewards.")
         if self.options.grouped:
             if (
                 guided_bank is None
@@ -1145,17 +1150,29 @@ class CatAmpEnv:
             geo = self.native.amp_geometry
             if guided:
                 stability = {}
-                if self.options.refined_rewards:
+                if self.options.refined_rewards or self.options.anti_drag:
                     feet = self.foot_body_ids
-                    stability = dict(
-                        torso_quat=data.body_link_quat_w[:, self.torso_id],
-                        root_ang_vel_b=data.root_link_ang_vel_b,
-                        foot_speed=geo.tangent_speed(
-                            self.native,
-                            data.body_link_pos_w[:, feet],
-                            data.body_link_vel_w[:, feet],
-                        ),
+                    foot_speed = geo.tangent_speed(
+                        self.native,
+                        data.body_link_pos_w[:, feet],
+                        data.body_link_vel_w[:, feet],
                     )
+                    if self.options.refined_rewards:
+                        stability = dict(
+                            torso_quat=data.body_link_quat_w[:, self.torso_id],
+                            root_ang_vel_b=data.root_link_ang_vel_b,
+                            foot_speed=foot_speed,
+                        )
+                    else:
+                        foot_xy = data.body_link_pos_w[:, feet, :2]
+                        foot_dx = (
+                            (foot_xy[:, 0] - foot_xy[:, 1]) * aux["heading_xy"]
+                        ).sum(dim=-1)
+                        stability = dict(
+                            foot_speed=foot_speed,
+                            foot_dx=foot_dx,
+                            anti_drag=True,
+                        )
                 extra, pace_gate, signals = progress.guided(
                     geo.boxes[self.state.scene_ids],
                     aux,

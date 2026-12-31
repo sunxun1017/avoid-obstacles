@@ -384,3 +384,197 @@ def test_ppo_dr_ramp_and_init_load_critic(tmp_path: Path) -> None:
     assert env3.parking.strength == pytest.approx(1.0)
     assert env3.state.groups.stage == 1
     assert recs3[0]["groups/mixed/stage"] == pytest.approx(1.0)
+
+
+def test_anti_drag_penalizes_skating_and_preserves_clean_walking() -> None:
+    from embodied_learning.tasks.amp_guided_reward import GuidedProgress
+
+    def run_case(
+        sole_z: float,
+        speed: float,
+        grounded: bool,
+        *,
+        under_roof: bool = False,
+        move_w: float = 1.0,
+    ) -> tuple[float, float, float]:
+        gp = GuidedProgress(1, 1, torch.device("cpu"))
+        gp.reset(torch.tensor([0]), torch.tensor([2.5]))
+        boxes = torch.tensor([[[0.0, 0.0, 0.05, 0.08, 1.6, 0.05]]])
+        aux = {
+            "foot_bounds": torch.tensor([[[-1.6, -1.4, 0.0], [-1.5, -1.3, sole_z]]]),
+            "root_xy": torch.tensor([[-1.5, 0.0]]),
+            "pelvis_z": torch.tensor([0.78]),
+            "goal_dist": torch.tensor([2.491]),
+            "target_speed": torch.tensor([0.45]),
+            "head_sdf": torch.tensor([1.0]),
+            "sdf": torch.ones(1, 9),
+            "move_weight": torch.tensor([move_w]),
+        }
+        events = {
+            "safe_progress": torch.tensor([True]),
+            "amp_context": torch.tensor([0]),
+            "under_roof": torch.tensor([under_roof]),
+            "entered_roof": torch.tensor([0.0]),
+            "cleared_count": torch.tensor([0.0]),
+        }
+        terms = {
+            "field_vel_track": torch.tensor([1.0]),
+            "heading_align": torch.tensor([1.0]),
+            "sdf_barrier": torch.tensor([0.0]),
+        }
+        motion = gp.motion(
+            torch.tensor([2.491]),
+            torch.tensor([True]),
+            braking=0.4,
+            target_step=0.009,
+        )
+        rew, _, sig = gp.guided(
+            boxes,
+            aux,
+            events,
+            torch.tensor([[False]]),
+            torch.tensor([0.0]),
+            torch.tensor([[0.0, 0.0, -1.0]]),
+            torch.tensor([[0.45, 0.0, 0.0]]),
+            torch.tensor([[True, grounded]]),
+            terms,
+            *motion,
+            foot_speed=torch.tensor([[0.02, speed]]),
+            narrow_hurdle=True,
+            anti_drag=True,
+        )
+        return (
+            float(rew.item()),
+            float(sig["foot_drag_cost"].item()),
+            float(sig["foot_slip_cost"].item()),
+        )
+
+    r_skate, drag_skate, slip_skate = run_case(0.0005, 1.2, True)
+    r_clean, drag_clean, slip_clean = run_case(0.06, 1.2, False)
+    _, drag_stance, slip_stance = run_case(0.0, 0.05, True)
+    _, drag_stand, slip_stand = run_case(0.0005, 0.5, False, move_w=0.0)
+    _, drag_roof5, _ = run_case(0.05, 1.0, False, under_roof=True)
+    _, drag_open5, _ = run_case(0.05, 1.0, False, under_roof=False)
+
+    assert drag_skate > 0.30 and slip_skate > 0.30
+    assert drag_clean == pytest.approx(0.0, abs=1e-6)
+    assert slip_clean == pytest.approx(0.0, abs=1e-6)
+    assert r_clean == pytest.approx(0.55, abs=1e-4)  # flat drive preserved!
+    assert r_clean - r_skate > 0.60
+    assert drag_stance == pytest.approx(0.0) and slip_stance == pytest.approx(0.0)
+    assert drag_stand == pytest.approx(0.0) and slip_stand == pytest.approx(0.0)
+    assert drag_roof5 == pytest.approx(0.0) and drag_open5 > 0.005
+
+
+def test_anti_drag_penalizes_limping_and_rewards_alternating_steps() -> None:
+    from embodied_learning.tasks.amp_guided_reward import GuidedProgress
+
+    def step_env(
+        gp: GuidedProgress,
+        dist: float,
+        contact_lr: tuple[bool, bool],
+        sole_lr: tuple[float, float],
+        dx_val: float,
+    ) -> dict[str, float]:
+        boxes = torch.tensor([[[5.0, 0.0, 0.05, 0.08, 1.6, 0.05]]])
+        aux = {
+            "foot_bounds": torch.tensor(
+                [[[-1.6, -1.4, sole_lr[0]], [-1.6, -1.4, sole_lr[1]]]]
+            ),
+            "root_xy": torch.tensor([[-1.5, 0.0]]),
+            "pelvis_z": torch.tensor([0.78]),
+            "goal_dist": torch.tensor([dist]),
+            "target_speed": torch.tensor([0.45]),
+            "heading_xy": torch.tensor([[1.0, 0.0]]),
+            "head_sdf": torch.tensor([1.0]),
+            "sdf": torch.ones(1, 9),
+            "move_weight": torch.tensor([1.0]),
+        }
+        events = {
+            "safe_progress": torch.tensor([True]),
+            "amp_context": torch.tensor([0]),
+            "under_roof": torch.tensor([False]),
+            "entered_roof": torch.tensor([0.0]),
+            "cleared_count": torch.tensor([0.0]),
+        }
+        terms = {
+            "field_vel_track": torch.tensor([1.0]),
+            "heading_align": torch.tensor([1.0]),
+            "sdf_barrier": torch.tensor([0.0]),
+        }
+        motion = gp.motion(
+            torch.tensor([dist]),
+            torch.tensor([True]),
+            braking=0.4,
+            target_step=0.009,
+        )
+        _, _, sig = gp.guided(
+            boxes,
+            aux,
+            events,
+            torch.tensor([[False]]),
+            torch.tensor([0.0]),
+            torch.tensor([[0.0, 0.0, -1.0]]),
+            torch.tensor([[0.45, 0.0, 0.0]]),
+            torch.tensor([[contact_lr[0], contact_lr[1]]]),
+            terms,
+            *motion,
+            foot_speed=torch.tensor([[0.05, 0.05]]),
+            foot_dx=torch.tensor([dx_val]),
+            narrow_hurdle=True,
+            anti_drag=True,
+        )
+        return {k: float(v.item()) for k, v in sig.items()}
+
+    # 1) Alternating L/R clean swings earn ~2.50 each, zero limp cost.
+    gp_alt = GuidedProgress(1, 1, torch.device("cpu"))
+    gp_alt.reset(torch.tensor([0]), torch.tensor([6.0]))
+    dist = 6.0
+    l_td, r_td, limps = 0.0, 0.0, []
+    # L swing 13 frames (0.26s) -> L touchdown at +0.22m
+    for _ in range(13):
+        dist -= 0.009
+        limps.append(
+            step_env(gp_alt, dist, (False, True), (0.06, 0.0), 0.15)[
+                "gait_limp_cost"
+            ]
+        )
+    dist -= 0.009
+    l_td = step_env(gp_alt, dist, (True, True), (0.0, 0.0), 0.22)["alt_step_bonus"]
+    # Same-foot repeat L tap must earn 0.0!
+    for _ in range(13):
+        dist -= 0.009
+        step_env(gp_alt, dist, (False, True), (0.06, 0.0), 0.22)
+    dist -= 0.009
+    repeat_l = step_env(gp_alt, dist, (True, True), (0.0, 0.0), 0.22)[
+        "alt_step_bonus"
+    ]
+    # R swing 13 frames (0.26s) -> R touchdown at -0.22m (R ahead of L by 22cm!)
+    for _ in range(13):
+        dist -= 0.009
+        step_env(gp_alt, dist, (True, False), (0.0, 0.06), -0.15)
+    dist -= 0.009
+    r_td = step_env(gp_alt, dist, (True, True), (0.0, 0.0), -0.22)["alt_step_bonus"]
+    assert l_td == pytest.approx(2.50, abs=1e-3)
+    assert repeat_l == pytest.approx(0.0, abs=1e-6)
+    assert r_td == pytest.approx(2.50, abs=1e-3)
+    assert max(limps) == pytest.approx(0.0, abs=1e-6)
+
+    # 2) Persistent step-to limp (L always +0.10m ahead, R lands behind at -0.03m)
+    gp_limp = GuidedProgress(1, 1, torch.device("cpu"))
+    gp_limp.reset(torch.tensor([0]), torch.tensor([6.0]))
+    dist = 6.0
+    limp_vals, r_trail_td = [], 0.0
+    for _ in range(80):
+        dist -= 0.009
+        s = step_env(gp_limp, dist, (True, False), (0.0, 0.06), 0.12)
+        limp_vals.append(s["gait_limp_cost"])
+    dist -= 0.009
+    r_trail_td = step_env(gp_limp, dist, (True, True), (0.0, 0.0), 0.03)[
+        "alt_step_bonus"
+    ]
+    assert limp_vals[-1] > 0.20
+    assert r_trail_td == pytest.approx(0.0, abs=1e-6)
+    gp_limp.reset(torch.tensor([0]), torch.tensor([6.0]))
+    assert float(gp_limp.foot_dx_ema.item()) == 0.0
+    assert int(gp_limp.last_step_foot.item()) == -1
